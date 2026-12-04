@@ -530,7 +530,7 @@ function mergePolys(a, b, res) {
 const OUTDOOR_TYPES = ["מרפסת", "חניה"];
 const HIDDEN_SCORE = { "מחסן": 1, "חדר שירות": 1, "מזווה": 0.9, "חדר ארונות": 0.8, "מעבר": 0.7, "כניסה": 0.6, "אחר": 0.5 };
 const WET_TYPES = ["חדר רחצה", "שירותים"];
-const DEF_SET = { target: 80, limit: 100, offset: 10, spacing: 15, wLen: 50, wHid: 25, wSrc: 25, anyRoom: false, maxPorts: 12 };
+const DEF_SET = { target: 90, limit: 100, offset: 10, spacing: 15, wLen: 50, wHid: 25, wSrc: 25, anyRoom: false, maxPorts: 12, v: 2 };
 /* manifold body length in cm for a number of circuits (about 5 cm per circuit plus valves) */
 function manifoldLen(ports) { return Math.ceil((13 + 5.05 * Math.max(2, ports)) / 5) * 5; }
 
@@ -703,10 +703,10 @@ function ringCorners(rings, p2) {
   for (let i = 0; i < m; i++) { const a = R[(i + m - 1) % m], b = R[i], c = R[(i + 1) % m]; if ((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) <= 0) continue; out.push({ i, pt: b, used: cornerChain(rings, i, p2).used }); }
   return out;
 }
-function spiralFrom(rings, E, p2, follow) {   // start at the corner that lets the spiral reach deepest; among equals, the one nearest E. follow: simply the corner nearest E
-  if (!rings.length) { const e = []; e.used = 0; return e; } let cs = ringCorners(rings, p2); if (!cs.length) { const e = []; e.used = 0; return e; }
-  if (!follow) { const best = Math.max.apply(null, cs.map(c => c.used)); cs = cs.filter(c => c.used >= best); }
-  let pick = cs[0], bd = Infinity; for (const c of cs) { const d = Math.hypot(c.pt[0] - E[0], c.pt[1] - E[1]); if (d < bd) { bd = d; pick = c; } }
+function spiralFrom(rings, E, p2, follow) {   // start at the corner nearest to where the pipes arrive, unless a corner a little further lets the spiral reach clearly deeper. follow: simply the corner nearest E
+  if (!rings.length) { const e = []; e.used = 0; return e; } const cs = ringCorners(rings, p2); if (!cs.length) { const e = []; e.used = 0; return e; }
+  const best = Math.max.apply(null, cs.map(c => c.used)); let pick = cs[0], bs = Infinity;
+  for (const c of cs) { const s = Math.hypot(c.pt[0] - E[0], c.pt[1] - E[1]) + (follow ? 0 : (best - c.used) * 4 * p2); if (s < bs) { bs = s; pick = c; } }
   return cornerChain(rings, pick.i, p2);
 }
 function polyLen(pts) { let L = 0; for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); return L; }
@@ -758,36 +758,61 @@ function routePath(ctx, starts, isTarget, stepCost) {
       const v = cur + sc + (nd !== d && dist[s] > 0 ? TURN : 0), ns = n * 4 + nd; if (dist[ns] < 0 || v < dist[ns]) { dist[ns] = v; prev[ns] = s; buckets[v % R].push(ns); count++; } } }
   if (goal < 0) return null; const cells = []; for (let s = goal; s >= 0; s = prev[s]) { const c = (s / 4) | 0; if (!cells.length || cells[cells.length - 1] !== c) cells.push(c); } return cells.reverse();
 }
-/* stage 3: lay every loop as one pipe run. Transit pairs follow walls and stack beside each other; room spirals fill what is left */
-function routeAll(ctx, floor, set, ev, manCells, cm) {
-  const { W, H, N, walk, ox, oy, res } = ctx, occ = new Uint8Array(N), nearMan = new Uint8Array(N), strips = roomStrips(ctx, floor, set, ev), byp = {}, P = k => [ox + ((k % W) + 0.5) * res, oy + (((k / W) | 0) + 0.5) * res];
-  const mark = (c, r) => { const x = c % W, y = (c / W) | 0; for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H) { const k = yy * W + xx; if (!nearMan[k]) occ[k] = 1; } } };
-  for (const m of manCells) if (m >= 0) { const x = m % W, y = (m / W) | 0; for (let dy = -8; dy <= 8; dy++) for (let dx = -8; dx <= 8; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H) nearMan[yy * W + xx] = 1; } }
-  // the Bypass lines along the walls are laid first
+/* a path that stays in the 10 cm margin between the edge of a loop's area and its outermost lane */
+function edgePath(ctx, free, from, to) {
+  const { W, H, N, ox, oy, res } = ctx, inR = new Uint8Array(N), out = new Uint8Array(N).fill(1); for (const c of free) { inR[c] = 1; out[c] = 0; } const D = dtCheb(out, W, H), band = c => inR[c] && D[c] <= 2;
+  const near = pt => { const gx = (pt[0] - ox) / res - 0.5, gy = (pt[1] - oy) / res - 0.5; let b = -1, bd = Infinity; for (const c of free) { if (D[c] > 2) continue; const d = Math.abs((c % W) - gx) + Math.abs(((c / W) | 0) - gy); if (d < bd) { bd = d; b = c; } } return b; };
+  const s = near(from), t = near(to); if (s < 0 || t < 0) return null; if (s === t) return [];
+  const prev = new Int32Array(N).fill(-2), q = [s]; prev[s] = -1; for (let h = 0; h < q.length; h++) { const c = q[h]; if (c === t) break; const x = c % W; for (const n of [c - 1, c + 1, c - W, c + W]) { if (n < 0 || n >= N || prev[n] !== -2 || !band(n)) continue; if ((n === c - 1 && x === 0) || (n === c + 1 && x === W - 1)) continue; prev[n] = c; q.push(n); } }
+  if (prev[t] === -2) return null; const cells = []; for (let c = t; c >= 0; c = prev[c]) cells.push(c); cells.reverse();
+  return openSimplify(cells.map(k => [ox + ((k % W) + 0.5) * res, oy + (((k / W) | 0) + 0.5) * res]));
+}
+/* stage 3: lay every loop as one pipe run.
+   Every loop owns a pair of ports on its manifold. The pairs leave the manifold straight and parallel, then follow walls
+   and the pairs laid before them, so turns nest inside each other. Room spirals fill what is left. */
+function routeAll(ctx, floor, set, ev, mans, cm) {
+  const { W, H, N, walk, ox, oy, res } = ctx, occ = new Uint8Array(N), strips = roomStrips(ctx, floor, set, ev), byp = {}, tags = {}, P = k => [ox + ((k % W) + 0.5) * res, oy + (((k / W) | 0) + 0.5) * res];
+  const LANE = 2, DEPTH = 5, mark = (c, r) => { const x = c % W, y = (c / W) | 0; for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H) occ[yy * W + xx] = 1; } };
+  // the Bypass lines along the walls are fixed
   ev.loops.forEach(l => { if (l.kind !== "bypass") return; const sm = ctx.runs[l.run].samples; for (let k = l.a; k <= l.b; k++) if (sm[k].c >= 0) mark(sm[k].c, 1); });
-  const items = []; ev.loops.forEach((l, li) => { if (l.kind === "bypass" && l.entry >= 0) items.push({ kind: "bypass", loop: li, m: l.m, far: l.lead || 0, target: [l.entry] }); });
-  strips.forEach((s, si) => items.push({ kind: "room", strip: si, m: s.m, far: ev.loops[s.loop].lead || 0, target: s.cells }));
-  items.sort((a, b) => (a.kind === "bypass" ? 0 : 1) - (b.kind === "bypass" ? 0 : 1) || b.far - a.far);
+  const items = []; ev.loops.forEach((l, li) => { if (l.kind === "bypass" && l.entry >= 0) items.push({ kind: "bypass", loop: li, m: l.m, target: [l.entry], near: l.entry }); });
+  strips.forEach((s, si) => { let nc = -1, nd = Infinity; if (ev.dist) for (const c of s.cells) if (ev.dist[c] >= 0 && ev.dist[c] < nd) { nd = ev.dist[c]; nc = c; } items.push({ kind: "room", strip: si, m: s.m, target: s.cells, near: nc }); });
+  // ports: order the loops along each manifold by the side they head to, so that pipes need not cross
+  const launch = new Int32Array(N), manInfo = []; let lzSeq = 0;
+  mans.forEach((mm, mi) => { const c0 = mm.c; if (c0 == null || c0 < 0) { manInfo.push(null); return; } const x = c0 % W, y = (c0 / W) | 0, horiz = mm.dir !== "v";
+    const probe = s => { let n = 0; for (let k = 1; k <= 8; k++) { const xx = horiz ? x : x + s * k, yy = horiz ? y + s * k : y; if (xx < 0 || yy < 0 || xx >= W || yy >= H) break; if (walk[yy * W + xx]) n++; } return n; }, out = probe(1) >= probe(-1) ? 1 : -1;
+    const mine = items.filter(it => it.m === mi || (mans[it.m] == null || mans[it.m].c < 0)); for (const it of mine) { it.m = mi; let t = 0, f = 1; if (it.near >= 0 && ev.dist && ev.dist[it.near] >= 0) { const path = pathTo(ctx, ev.dist, it.near).reverse(); let acc = 0, q = path[path.length - 1]; for (let i = 1; i < path.length; i++) { acc += Math.abs(path[i][0] - path[i - 1][0]) + Math.abs(path[i][1] - path[i - 1][1]); if (acc >= 30 * res) { q = path[i]; break; } }
+        if (q) { const qx = (q[0] - ox) / res - 0.5, qy = (q[1] - oy) / res - 0.5; t = horiz ? qx - x : qy - y; f = (horiz ? qy - y : qx - x) * out; } } it.bearing = Math.atan2(t, Math.max(f, 0.5)); }
+    mine.sort((a, b) => a.bearing - b.bearing); const n = mine.length, cells = [];
+    mine.forEach((it, k) => { const off = Math.round((k - (n - 1) / 2) * LANE); it.port = k; it.lz = ++lzSeq; it.portCell = -1; const px = horiz ? x + off : x, py = horiz ? y : y + off; if (px >= 0 && py >= 0 && px < W && py < H && walk[py * W + px]) it.portCell = py * W + px; cells.push([px, py]); });
+    for (const it of mine) if (it.portCell < 0) it.portCell = c0;
+    // launch zone: in front of the manifold each pair may only use its own column, straight out
+    const span = Math.round((n - 1) / 2 * LANE) + 1; for (let s = -span; s <= span; s++) for (let j = 0; j < DEPTH; j++) { const xx = horiz ? x + s : x + out * j, yy = horiz ? y + out * j : y + s; if (xx >= 0 && yy >= 0 && xx < W && yy < H) launch[yy * W + xx] = -1; }
+    mine.forEach((it, k) => { if (it.portCell === c0 && cells[k] && !(cells[k][0] === x && cells[k][1] === y)) return; const px = it.portCell % W, py = (it.portCell / W) | 0; for (let j = 0; j < DEPTH; j++) { const xx = horiz ? px : px + out * j, yy = horiz ? py + out * j : py; if (xx >= 0 && yy >= 0 && xx < W && yy < H) launch[yy * W + xx] = it.lz; } });
+    // names in port order: F1, F2 … for room loops, B1 … for Bypass
+    let nf = 0, nb = 0; const pre = mans.filter(q => q && q.c >= 0).length > 1 ? String.fromCharCode(65 + mi) + "-" : ""; for (const it of mine) it.tag = pre + (it.kind === "bypass" ? "B" + (++nb) : "F" + (++nf));
+    const a0 = cells.length ? Math.min.apply(null, cells.map(q => horiz ? q[0] : q[1])) : (horiz ? x : y), a1 = cells.length ? Math.max.apply(null, cells.map(q => horiz ? q[0] : q[1])) : (horiz ? x : y);
+    manInfo.push({ horiz, out, n, a: horiz ? [ox + (a0 - 0.5) * res, oy + (y + 0.5 - out * 0.9) * res] : [ox + (x + 0.5 - out * 0.9) * res, oy + (a0 - 0.5) * res], b: horiz ? [ox + (a1 + 1.5) * res, oy + (y + 0.5 - out * 0.9) * res] : [ox + (x + 0.5 - out * 0.9) * res, oy + (a1 + 1.5) * res] }); });
+  // outer ports first: their pipes take the lanes next to the walls and the inner ones nest inside
+  items.sort((a, b) => { if (a.m !== b.m) return a.m - b.m; const na = items.filter(q => q.m === a.m).length; return Math.abs(b.port - (na - 1) / 2) - Math.abs(a.port - (na - 1) / 2); });
   const obst = new Uint8Array(N), isT = new Uint8Array(N), cost = new Uint16Array(N);
   for (const it of items) {
     for (let c = 0; c < N; c++) obst[c] = (!walk[c] || occ[c]) ? 1 : 0; const D = dtCheb(obst, W, H);
-    for (let c = 0; c < N; c++) { if (!walk[c]) { cost[c] = 0; continue; } const d = D[c]; cost[c] = 10 + (occ[c] ? 400 : d === 1 ? 30 : d === 2 ? 6 : Math.min(d - 3, 12)); }
+    for (let c = 0; c < N; c++) { if (!walk[c]) { cost[c] = 0; continue; } const lz = launch[c]; if (lz !== 0) { cost[c] = lz === it.lz ? 10 : 0; continue; } const d = D[c]; cost[c] = 10 + (occ[c] ? 400 : d === 1 ? 40 : Math.min(d - 2, 12)); }
     isT.fill(0); let any = false;
-    if (it.kind === "room") {   // aim at a corner of the area this loop will fill, so the pipes arrive exactly where the spiral starts
-      const Do = dtCheb(occ, W, H), s = strips[it.strip], free = s.cells.filter(c => Do[c] > 1), cs = startCorners(ctx, free, s.p);
-      for (const pt of cs) for (let dy = -1; dy <= 0; dy++) for (let dx = -1; dx <= 0; dx++) { const x = Math.round((pt[0] - ox) / res) + dx, y = Math.round((pt[1] - oy) / res) + dy; if (x >= 0 && y >= 0 && x < W && y < H) { const k = y * W + x; if (walk[k] && !occ[k]) { isT[k] = 1; any = true; } } }
-    }
+    if (it.kind === "room") { const Do = dtCheb(occ, W, H), s = strips[it.strip], free = s.cells.filter(c => Do[c] > 1 && launch[c] === 0), cs = startCorners(ctx, free, s.p);
+      for (const pt of cs) for (let dy = -1; dy <= 0; dy++) for (let dx = -1; dx <= 0; dx++) { const x = Math.round((pt[0] - ox) / res) + dx, y = Math.round((pt[1] - oy) / res) + dy; if (x >= 0 && y >= 0 && x < W && y < H) { const k = y * W + x; if (walk[k] && !occ[k] && launch[k] === 0) { isT[k] = 1; any = true; } } } }
     if (!any) for (const c of it.target) if (c >= 0 && walk[c] && (!occ[c] || it.kind === "bypass")) { isT[c] = 1; any = true; } if (!any) for (const c of it.target) if (c >= 0) { isT[c] = 1; any = true; }
-    const start = manCells[it.m] >= 0 ? manCells[it.m] : manCells.find(c => c >= 0), cells = any && start != null ? routePath(ctx, [start], isT, cost) : null;
-    it.cells = cells; if (cells) for (const c of cells) mark(c, 1);
-    const pts = cells ? openSimplify(cells.map(P)) : []; if (it.kind === "bypass") byp[it.loop] = pts; else strips[it.strip].lead = pts;
+    const cells = any && it.portCell >= 0 ? routePath(ctx, [it.portCell], isT, cost) : null; it.cells = cells; if (cells) for (const c of cells) mark(c, 0);
+    const pts = cells ? openSimplify(cells.map(P)) : []; if (it.kind === "bypass") { byp[it.loop] = pts; tags[it.loop] = it.tag; } else { strips[it.strip].lead = pts; strips[it.strip].tag = it.tag; }
   }
   // spirals in the cells that no transit pipe has taken
   const Docc = dtCheb(occ, W, H), spir = [];
-  strips.forEach(s => { const free = s.cells.filter(c => Docc[c] > 1), lead = s.lead || [], E = lead.length ? lead[lead.length - 1] : null, sp = spiralInCells(ctx, free, s.p, E); if (!sp) { spir.push({ loop: s.loop, room: s.room, part: s.part, m: s.m, lead, sup: [], ret: [], drawn: 2 * polyLen(lead) * cm / 100, covered: 0 }); return; }
+  strips.forEach(s => { const free = s.cells.filter(c => Docc[c] > 1 && launch[c] === 0); let lead = s.lead || [], E = lead.length ? lead[lead.length - 1] : null; const sp = spiralInCells(ctx, free, s.p, E);
+    if (sp && E && Math.hypot(sp.sup[0][0] - E[0], sp.sup[0][1] - E[1]) > 3 * s.p * res) { const ep = edgePath(ctx, free, E, sp.sup[0]); if (ep && ep.length > 1) { lead = openSimplify(lead.concat(ep)); E = lead[lead.length - 1]; } } if (!sp) { spir.push({ loop: s.loop, room: s.room, part: s.part, m: s.m, tag: s.tag, lead, sup: [], ret: [], drawn: 2 * polyLen(lead) * cm / 100, covered: 0 }); return; }
     const drawn = (2 * polyLen(lead) + polyLen(sp.sup) + polyLen(sp.ret) + (sp.ret.length ? Math.hypot(sp.sup[sp.sup.length - 1][0] - sp.ret[0][0], sp.sup[sp.sup.length - 1][1] - sp.ret[0][1]) : 0) + (E ? Math.hypot(E[0] - sp.sup[0][0], E[1] - sp.sup[0][1]) * 2 : 0)) * cm / 100;
-    spir.push({ loop: s.loop, room: s.room, part: s.part, m: s.m, lead, sup: sp.sup, ret: sp.ret, drawn, covered: sp.covered / Math.max(1, s.cells.length) }); });
-  return { byp, spir };
+    spir.push({ loop: s.loop, room: s.room, part: s.part, m: s.m, tag: s.tag, lead, sup: sp.sup, ret: sp.ret, drawn, covered: sp.covered / Math.max(1, s.cells.length) }); });
+  return { byp, tags, spir, man: manInfo };
 }
 
 if (typeof module !== "undefined") module.exports = { parseDXF, kbDecode, bboxOf, polyArea, pointInPoly, centroid, guessRole, clusterPlans, suggestUnit, detectRooms, suggestZones, UNITS, insunitsToCm, simplify, packGeo, unpackGeo, nearestEdge, splitPoly, blockedArea, detectZones, ROOM_TYPES, UNHEATED_TYPES, typeFromName, mergePolys, planContext, evalManifold, rankManifolds, distField, pathTo, DEF_SET, rasterFloor, manifoldLen, routeAll };
