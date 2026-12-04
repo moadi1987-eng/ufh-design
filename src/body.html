@@ -1,0 +1,24 @@
+<header class="bar">
+  <h1>מתכנן חימום תת־רצפתי</h1>
+  <select id="projSel" aria-label="פרויקט" hidden></select>
+  <select id="floorSel" aria-label="קומה" hidden></select>
+  <span class="grow"></span>
+  
+</header>
+<nav class="steps" id="steps" aria-label="שלבי העבודה"></nav>
+<main>
+  <section class="stage" aria-label="שרטוט התוכנית">
+    <canvas id="cv"></canvas>
+    <div class="empty" id="empty"><p>כאן תופיע תוכנית הבית.<br>טען קובץ DWG, DXF או PDF, או פתח את תוכנית הדוגמה.</p></div>
+    <div class="hint" id="hint" hidden></div>
+    <span id="status" role="status"></span>
+    <div class="hist"><button class="btn" id="undo" aria-label="בטל פעולה אחרונה" disabled>↶ בטל</button><button class="btn" id="redo" aria-label="החזר פעולה שבוטלה" disabled>↷ החזר</button></div>
+    <div class="zoom">
+      <button class="btn" id="zin" aria-label="הגדל">+</button>
+      <button class="btn" id="zout" aria-label="הקטן">−</button>
+      <button class="btn" id="zfit" aria-label="התאם למסך">⤢</button>
+    </div>
+  </section>
+  <section class="panel" id="panel" aria-live="off"></section>
+</main>
+<input type="file" id="file" hidden>
