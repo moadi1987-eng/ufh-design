@@ -373,7 +373,7 @@ let flashTimer = null; function flash(msg) { const h = $("#hint"); h.hidden = fa
 
 /* ---------- panels ---------- */
 function stepOk(i) { if (i === 0) return true; if (!GEO) return false; if (i <= 2) return true; if (!S.floors.length) return false; if (i === 3) return true; if (i === 7 || i === 8) return S.unitOk && !!(curFloor() && mansOf(curFloor()).length); return S.unitOk; }
-function go(i) { if (!stepOk(i)) return; S.step = i; cancelTool(); sel = null; autoNote = ""; if (i === 3 && !S.unit) applySuggestedUnit(); renderAll(); $("#panel").scrollTop = 0; fitStep(); scheduleSave(); }
+function go(i) { if (!stepOk(i)) return; S.step = i; cancelTool(); sel = null; autoNote = ""; if (i === 3 && !S.unit) applySuggestedUnit(); renderAll(); $("#panel").scrollTop = 0; fitStep(); if (store.mode !== "gh") scheduleSave(); }   // moving between steps is not a change worth a cloud save
 function renderSteps() {
   const nav = $("#steps"); nav.replaceChildren(...STEPS.map((t, i) => el("button", { class: "step" + (i < S.step ? " done" : ""), "aria-current": i === S.step ? "step" : null, disabled: !stepOk(i), onclick: () => go(i) }, el("span", { class: "n", text: String(i + 1) }), t)));
   const cur = nav.children[S.step]; if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: "nearest", inline: "center" });
@@ -404,16 +404,18 @@ function panelImport(p) {
     el("div", { class: "row" }, el("button", { class: "btn primary", onclick: () => $("#file").click() }, "טען קובץ DWG, DXF או PDF"), HAS_SAMPLE ? el("button", { class: "btn", onclick: loadSample }, "פתח את תוכנית הדוגמה") : null));
   if (GEO) {
     const walls = GEO.layers.filter(l => S.roles[l] === "wall").length, e = entryOf(S.pid);
-    p.append(el("label", { class: "dimf", style: "margin-top:12px" }, el("span", { text: "שם הפרויקט", style: "min-width:6.5em" }), el("input", { type: "text", value: S.name, "aria-label": "שם הפרויקט", oninput: ev => { S.name = ev.target.value; if (e) e.name = S.name || "פרויקט"; renderProj(); }, onchange: () => { if (!S.name.trim()) { S.name = "פרויקט"; if (e) e.name = S.name; } saveIndex(); scheduleSave(); renderAll(); } })),
-      el("label", { class: "dimf", style: "margin-top:8px" }, el("span", { text: "מתכנן", style: "min-width:6.5em" }), el("input", { type: "text", value: S.designer || "", placeholder: "שם המתכנן, המהנדס או המשרד", "aria-label": "שם המתכנן", oninput: ev => { S.designer = ev.target.value; if (e) e.designer = S.designer; }, onchange: () => { S.designer = (S.designer || "").trim(); if (e) e.designer = S.designer; if (S.designer) setMe(S.designer); saveIndex(); scheduleSave(); renderAll(); } })),
+    p.append(el("label", { class: "dimf", style: "margin-top:12px" }, el("span", { text: "שם הפרויקט", style: "min-width:6.5em" }), el("input", { type: "text", value: S.name, "aria-label": "שם הפרויקט", oninput: ev => { S.name = ev.target.value; if (e) e.name = S.name || "פרויקט"; renderProj(); }, onchange: () => { if (!S.name.trim()) { S.name = "פרויקט"; if (e) e.name = S.name; } if (e) cloud.touched.add(e.id); saveIndex(); scheduleSave(); renderAll(); } })),
+      el("label", { class: "dimf", style: "margin-top:8px" }, el("span", { text: "מתכנן", style: "min-width:6.5em" }), el("input", { type: "text", value: S.designer || "", placeholder: "שם המתכנן, המהנדס או המשרד", "aria-label": "שם המתכנן", oninput: ev => { S.designer = ev.target.value; if (e) e.designer = S.designer; }, onchange: () => { S.designer = (S.designer || "").trim(); if (e) { e.designer = S.designer; cloud.touched.add(e.id); } if (S.designer) setMe(S.designer); saveIndex(); scheduleSave(); renderAll(); } })),
       el("div", { class: "note" }, el("strong", { text: S.source === "sample" ? "תוכנית הדוגמה: בית בשלוש קומות" : S.fileName }), el("br"), fmt(GEO.prims.length, 0) + " קווים ב־" + GEO.layers.length + " שכבות, מתוכן " + walls + " זוהו כקירות.", GEO.kbMode ? el("div", { text: "שמות החדרים פוענחו מקידוד מקלדת ישן." }) : null),
       nextBtn("המשך לשכבות", 1));
     if (WEB) p.append(el("div", { class: "row" }, el("button", { class: "btn small", onclick: exportProject }, "ייצא את הפרויקט לקובץ גיבוי")));
   }
-  if (IDX.list.length) p.append(el("h3", { text: "הפרויקטים שלי" }), el("ul", { class: "list" }, IDX.list.map(e => { const on = e.id === S.pid;
+  if (GEO && S.savedAt) p.append(el("p", { class: "num", text: "נשמר לאחרונה: " + new Date(S.savedAt).toLocaleString("he-IL", { dateStyle: "short", timeStyle: "short" }) + (S.savedBy ? ", על ידי " + S.savedBy : "") }));
+  if (IDX.list.length) p.append(el("h3", { text: store.mode === "gh" ? "הפרויקטים המשותפים" : "הפרויקטים שלי" }), el("ul", { class: "list" }, IDX.list.map(e => { const on = e.id === S.pid;
     return el("li", { class: on ? "sel" : null }, el("span", { class: "name", title: e.name }, e.name, e.designer ? el("span", { class: "num", text: " · " + e.designer }) : null), on ? el("span", { class: "tag", text: "פתוח" }) : el("button", { class: "btn small", onclick: () => openProject(e.id) }, "פתח"), sureBtn("מחק", "למחוק?", () => deleteProject(e.id))); })));
-  p.append(el("p", { text: "הקובץ נקרא בדפדפן שלך ולא נשלח לשום שרת. הקווים שמופיעים בשרטוט הם הקווים המקוריים מהקובץ, במידות המקוריות." }));
-  if (WEB) p.append(el("p", { text: "הפרויקטים נשמרים בדפדפן של המכשיר הזה בלבד. כדי לגבות פרויקט או להעביר אותו למכשיר אחר, מייצאים אותו לקובץ וטוענים את הקובץ במכשיר השני." }), el("p", { class: "num", text: "גרסה " + APP_VERSION }));
+  cloudPanel(p);
+  p.append(el("p", { text: "קובץ התוכנית נקרא בדפדפן שלך. הקווים שמופיעים בשרטוט הם הקווים המקוריים מהקובץ, במידות המקוריות." }));
+  if (WEB) p.append(el("p", { class: "num", text: "גרסה " + APP_VERSION }));
 }
 function panelLayers(p) {
   p.append(el("h2", { text: "שכבות" }), el("p", { text: "לכל שכבה נבחר תפקיד. הניחוש האוטומטי מתבסס על שם השכבה, ואפשר לתקן אותו." }));
@@ -578,7 +580,8 @@ function panelSummary(p) {
   }
   p.append(el("p", { text: "השלב הבא בפיתוח: שרטוט תוואי הצנרת בכל מעגל." }));
 }
-function renderPanel() { const p = $("#panel"); const top = p.scrollTop; p.replaceChildren(); [panelImport, panelLayers, panelFloors, panelScale, panelRooms, panelZones, panelManifold, panelBypass, panelLoops, panelSummary][S.step](p); p.scrollTop = top; }
+function renderPanel() { const p = $("#panel"); const top = p.scrollTop; p.replaceChildren();
+  if (store.mode === "gh" && cloud.conflict && GEO) p.append(el("div", { class: "note warn" }, el("strong", { text: "מישהו אחר שמר גרסה חדשה של הפרויקט הזה." }), el("br"), "השינויים שלך עוד לא נשמרו בענן. בוחרים איזו גרסה להשאיר:", el("div", { class: "row" }, el("button", { class: "btn small", onclick: () => resolveConflict(false) }, "טען את הגרסה מהענן"), sureBtn("שמור את שלי במקומה", "לדרוס את הגרסה שבענן?", () => resolveConflict(true))))); [panelImport, panelLayers, panelFloors, panelScale, panelRooms, panelZones, panelManifold, panelBypass, panelLoops, panelSummary][S.step](p); p.scrollTop = top; }
 function renderAll() { renderProj(); if (!stepOk(S.step)) S.step = GEO ? Math.min(S.step, S.floors.length ? 3 : 2) : 0; if (S.step > 9) S.step = 9; if (GEO && S.step >= 6 && S.step <= 8) { plan(); evalCur(); if (S.step >= 7 && EVAL && !EVAL.route) { try { EVAL.route = routeAll(PLAN, curFloor(), S.set, EVAL, EVAL.cells, S.unit); } catch (e) { EVAL.route = { byp: {}, spir: [] }; } EVAL.spir = EVAL.route.spir; EVAL.cen = null; } } $("#empty").hidden = !!GEO; renderSteps(); renderPanel(); renderHint(); redraw(); }
 
 /* ---------- import ---------- */
@@ -675,28 +678,65 @@ const store = { mode: "none", db: null, uid: null, ready: false };
 let saveTimer = null, saving = false, dirty = false, IDX = { v: 1, cur: null, list: [] };
 function setStatus(t) { $("#status").textContent = t; }
 const docRef = k => store.db.collection("data/users/" + store.uid).doc(k);
-async function putDoc(k, obj) { if (store.mode === "db") await docRef(k).set(obj); else if (store.mode === "local") localStorage.setItem("ufh_" + k, JSON.stringify(obj)); }
-async function getDoc(k) { if (store.mode === "db") { const s = await docRef(k).get(); return s.exists ? s.data() : null; } if (store.mode === "local") { const v = localStorage.getItem("ufh_" + k); return v ? JSON.parse(v) : null; } return null; }
-async function delDoc(k) { try { if (store.mode === "db") { const r = docRef(k); if (typeof r.delete === "function") await r.delete(); else await r.set({ v: 0 }); } else if (store.mode === "local") localStorage.removeItem("ufh_" + k); } catch (e) { } }
+/* shared storage: a private GitHub repository. index.json lists the projects, projects/<id>.json holds one project, geo/<id>_<n>.json its plan */
+const cloud = { on: false, repo: "", token: "", sha: {}, conflict: false, local: null, touched: new Set(), removed: new Set(), lastCheck: 0, lastSave: 0, isPublic: false };
+function cloudCfg() { try { return JSON.parse(localStorage.getItem("ufh_cloud") || "null"); } catch (e) { return null; } }
+function keyPath(k) { return k === "index" ? "index.json" : k.slice(0, 2) === "p_" ? "projects/" + k.slice(2) + ".json" : k.slice(0, 2) === "g_" ? "geo/" + k.slice(2) + ".json" : "misc/" + k + ".json"; }
+const b64e = s => { const b = new TextEncoder().encode(s); let bin = ""; for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(bin); };
+const b64d = s => { const bin = atob(s.replace(/\s/g, "")), b = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i); return new TextDecoder("utf-8").decode(b); };
+const ghHeaders = raw => ({ Authorization: "Bearer " + cloud.token, Accept: raw ? "application/vnd.github.raw+json" : "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" });
+function gh(method, path, body, raw) { return fetch("https://api.github.com/repos/" + cloud.repo + "/contents/" + path.split("/").map(encodeURIComponent).join("/") + (method === "GET" ? "?t=" + Date.now() : ""), { method, headers: ghHeaders(raw), body: body ? JSON.stringify(body) : undefined, cache: "no-store" }); }
+async function ghGet(path) {
+  const r = await gh("GET", path); if (r.status === 404) { delete cloud.sha[path]; return null; } if (!r.ok) throw new Error("gh " + r.status); const j = await r.json(); cloud.sha[path] = j.sha; let text;
+  if (j.content && j.encoding === "base64") text = b64d(j.content); else { const r2 = await gh("GET", path, null, true); if (!r2.ok) throw new Error("gh " + r2.status); text = await r2.text(); }
+  return JSON.parse(text);
+}
+async function ghPut(path, obj, msg) {
+  const send = () => gh("PUT", path, { message: msg || "עדכון", content: b64e(JSON.stringify(obj)), sha: cloud.sha[path] }); let r = await send();
+  if (r.status === 422 && !cloud.sha[path]) { const m = await gh("GET", path); if (m.ok) { cloud.sha[path] = (await m.json()).sha; r = await send(); } }
+  if (r.status === 409 || (r.status === 422 && cloud.sha[path])) { const e = new Error("conflict"); e.conflict = true; throw e; }
+  if (!r.ok) throw new Error("gh " + r.status); cloud.sha[path] = (await r.json()).content.sha; cloud.lastSave = Date.now();
+}
+async function ghDel(path, msg) { if (!cloud.sha[path]) { const m = await gh("GET", path); if (!m.ok) return; cloud.sha[path] = (await m.json()).sha; } await gh("DELETE", path, { message: msg || "מחיקה", sha: cloud.sha[path] }); delete cloud.sha[path]; }
+const lsGet = k => { try { const v = localStorage.getItem("ufh_" + k); return v ? JSON.parse(v) : null; } catch (e) { return null; } };
+async function putDoc(k, obj, msg) { if (store.mode === "gh") await ghPut(keyPath(k), obj, msg); else if (store.mode === "db") await docRef(k).set(obj); else if (store.mode === "local") localStorage.setItem("ufh_" + k, JSON.stringify(obj)); }
+async function getDoc(k) { if (store.mode === "gh") return ghGet(keyPath(k)); if (store.mode === "db") { const s = await docRef(k).get(); return s.exists ? s.data() : null; } if (store.mode === "local") { const v = localStorage.getItem("ufh_" + k); return v ? JSON.parse(v) : null; } return null; }
+async function delDoc(k) { try { if (store.mode === "gh") await ghDel(keyPath(k), "מחיקת פרויקט"); else if (store.mode === "db") { const r = docRef(k); if (typeof r.delete === "function") await r.delete(); else await r.set({ v: 0 }); } else if (store.mode === "local") localStorage.removeItem("ufh_" + k); } catch (e) { } }
 const entryOf = pid => IDX.list.find(e => e.id === pid) || null;
-async function saveIndex() { if (!store.ready || store.mode === "none") return; try { await putDoc("index", { v: 1, s: JSON.stringify(IDX) }); } catch (e) { } }
+async function saveIndex() {
+  if (!store.ready || store.mode === "none") return;
+  if (store.mode !== "gh") { try { await putDoc("index", { v: 1, s: JSON.stringify(IDX) }); } catch (e) { } return; }
+  try { localStorage.setItem("ufh_cur_gh", IDX.cur || ""); } catch (e) { } if (!cloud.touched.size && !cloud.removed.size) return;
+  for (let attempt = 0; attempt < 4; attempt++) {   // two people can add projects at the same time: on a clash, take the newer list and put our own changes on top
+    try { await ghPut("index.json", { v: 1, list: IDX.list }, "רשימת הפרויקטים"); cloud.touched.clear(); cloud.removed.clear(); return; }
+    catch (e) { if (!e.conflict) { setStatus("עדכון רשימת הפרויקטים נכשל"); return; } const remote = await ghGet("index.json"), rl = remote && Array.isArray(remote.list) ? remote.list : [], mine = new Map(IDX.list.map(x => [x.id, x]));
+      const merged = rl.filter(x => !cloud.removed.has(x.id)).map(x => cloud.touched.has(x.id) && mine.has(x.id) ? mine.get(x.id) : x); for (const id of cloud.touched) if (!merged.some(x => x.id === id) && mine.has(id)) merged.push(mine.get(id)); IDX.list = merged; }
+  }
+}
 function registerProject(name) {
   const id = "p" + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36); let nm = name || "פרויקט", k = 2; while (IDX.list.some(e => e.name === nm)) nm = (name || "פרויקט") + " " + (k++);
   if (!S.designer) S.designer = getMe();
-  IDX.list.push({ id, name: nm, key: "p_" + id, gk: "g_" + id + "_", designer: S.designer || "" }); IDX.cur = id; S.pid = id; S.name = nm; saveIndex();
+  IDX.list.push({ id, name: nm, key: "p_" + id, gk: "g_" + id + "_", designer: S.designer || "" }); cloud.touched.add(id); IDX.cur = id; S.pid = id; S.name = nm; saveIndex();
 }
-function scheduleSave() { if (!GEO) return; dirty = true; if (store.ready && store.mode !== "none") setStatus("שומר…"); clearTimeout(saveTimer); saveTimer = setTimeout(doSave, 1200); }
+function scheduleSave() {
+  if (!GEO) return; dirty = true; clearTimeout(saveTimer);
+  if (store.mode === "gh") { if (cloud.conflict) { setStatus("לא נשמר: בענן יש גרסה חדשה יותר"); return; } setStatus("שינויים שעוד לא נשמרו בענן"); saveTimer = setTimeout(doSave, Math.max(6000, cloud.lastSave + 20000 - Date.now())); return; }   // each cloud save is a commit, so they are spaced out
+  if (store.ready && store.mode !== "none") setStatus("שומר…"); saveTimer = setTimeout(doSave, 1200);
+}
 async function doSave() {
   if (!store.ready || store.mode === "none" || !GEO) return; if (saving) { clearTimeout(saveTimer); saveTimer = setTimeout(doSave, 800); return; }
   const e = entryOf(S.pid); if (!e) return; saving = true; dirty = false;
-  try { await putDoc(e.key, { v: 1, s: JSON.stringify(S) }); setStatus(store.mode === "db" ? "נשמר" : "נשמר בדפדפן הזה"); } catch (err) { setStatus("השמירה נכשלה"); }
+  if (store.mode === "gh" && cloud.conflict) { saving = false; dirty = true; return; }
+  S.savedBy = getMe() || ""; S.savedAt = Date.now();
+  try { await putDoc(e.key, { v: 1, s: JSON.stringify(S) }, (S.savedBy || "שמירה") + ": " + (S.name || "פרויקט")); setStatus(store.mode === "gh" ? "נשמר בענן" : store.mode === "db" ? "נשמר" : "נשמר בדפדפן הזה"); }
+  catch (err) { if (err && err.conflict) { cloud.conflict = true; dirty = true; saving = false; setStatus("לא נשמר: בענן יש גרסה חדשה יותר"); renderAll(); return; } dirty = true; setStatus(store.mode === "gh" ? "השמירה בענן נכשלה, אנסה שוב" : "השמירה נכשלה"); if (store.mode === "gh") { saving = false; clearTimeout(saveTimer); saveTimer = setTimeout(doSave, 15000); return; } }
   saving = false; if (dirty) scheduleSave();
 }
 async function flushSave() { clearTimeout(saveTimer); let n = 0; while (saving && n++ < 100) await new Promise(r => setTimeout(r, 60)); if (dirty) await doSave(); }
 async function saveGeo() {
   S.geoChunks = 0; const e = entryOf(S.pid); if (!e || !store.ready || store.mode === "none") return;
   try { const s = JSON.stringify(packGeo(GEO)); const n = Math.ceil(s.length / 150000); if (n > 30) { setStatus("הקובץ גדול מדי לשמירה. בביקור הבא יהיה צריך לטעון אותו שוב."); return; }
-    for (let i = 0; i < n; i++) await putDoc(e.gk + i, { s: s.slice(i * 150000, (i + 1) * 150000) }); S.geoChunks = n; } catch (err) { S.geoChunks = 0; }
+    for (let i = 0; i < n; i++) { if (store.mode === "gh") setStatus("מעלה את התוכנית לענן, חלק " + (i + 1) + " מתוך " + n + "…"); await putDoc(e.gk + i, { s: s.slice(i * 150000, (i + 1) * 150000) }, "תוכנית: " + (S.name || "")); } S.geoChunks = n; } catch (err) { S.geoChunks = 0; if (store.mode === "gh") setStatus("העלאת התוכנית לענן נכשלה"); }
 }
 async function readProject(e) {
   const d0 = await getDoc(e.key); if (!d0 || d0.v !== 1 || !d0.s) throw new Error("empty"); const p = JSON.parse(d0.s); let geo = null;
@@ -710,13 +750,13 @@ function applyProject(e, p, geo) {
 }
 async function openProject(pid) {
   const e = entryOf(pid); if (!e || pid === S.pid) { renderAll(); return; } setStatus("טוען את הפרויקט…"); await flushSave();
-  try { const r = await readProject(e); applyProject(e, r.p, r.geo); saveIndex(); setStatus(store.mode === "db" ? "הפרויקט נטען" : "הפרויקט נטען מהדפדפן הזה"); }
+  try { const r = await readProject(e); cloud.conflict = false; applyProject(e, r.p, r.geo); saveIndex(); setStatus(store.mode === "gh" ? "הפרויקט נטען מהענן" : store.mode === "db" ? "הפרויקט נטען" : "הפרויקט נטען מהדפדפן הזה"); }
   catch (err) { setStatus(""); renderAll(); flash("לא הצלחתי לפתוח את ״" + e.name + "״. ייתכן שקובץ התוכנית שלו לא נשמר."); }
 }
 async function deleteProject(pid) {
   const e = entryOf(pid); if (!e) return; const wasCur = S.pid === pid; if (wasCur) { clearTimeout(saveTimer); dirty = false; }
   let n = 0; try { const d0 = await getDoc(e.key); if (d0 && d0.s) n = JSON.parse(d0.s).geoChunks || 0; } catch (err) { }
-  IDX.list = IDX.list.filter(q => q.id !== pid); if (IDX.cur === pid) IDX.cur = null; await saveIndex(); delDoc(e.key); for (let i = 0; i < n; i++) delDoc(e.gk + i);
+  IDX.list = IDX.list.filter(q => q.id !== pid); cloud.removed.add(pid); cloud.touched.delete(pid); if (IDX.cur === pid) IDX.cur = null; await saveIndex(); delDoc(e.key); for (let i = 0; i < n; i++) delDoc(e.gk + i);
   if (wasCur) { resetProject(); setStatus(""); } renderAll();
 }
 async function startProject(name, source, fileName, geo) {
@@ -724,6 +764,56 @@ async function startProject(name, source, fileName, geo) {
   if (clusters.length === 1 && GEO.layers.some(l => S.roles[l] === "wall")) { S.floors.push({ id: uid(), name: FLOOR_NAMES[0], bbox: clusters[0], rooms: [], zones: [] }); S.cur = 0; applySuggestedUnit(); S.autoFloor = true; S.step = 3; }   // one plan in the file: nothing to choose
   renderAll(); fitStep(); setStatus("");
   if (source === "upload") await saveGeo(); scheduleSave();
+}
+/* ---------- shared storage: connect, refresh, upload ---------- */
+async function connectCloud(repo, token) {
+  cloud.repo = String(repo || "").trim().replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/+$/, ""); cloud.token = String(token || "").trim(); cloud.sha = {};
+  if (!/^[^\/\s]+\/[^\/\s]+$/.test(cloud.repo) || !cloud.token) throw new Error("ממלאים שם מאגר בצורה שם־משתמש/שם־מאגר, וקוד גישה.");
+  let r; try { r = await fetch("https://api.github.com/repos/" + cloud.repo, { headers: ghHeaders(), cache: "no-store" }); } catch (e) { throw new Error("אין חיבור ל־GitHub. בדוק את החיבור לאינטרנט."); }
+  if (r.status === 401) throw new Error("קוד הגישה שגוי, או שפג תוקפו."); if (r.status === 404 || r.status === 403) throw new Error("המאגר לא נמצא, או שלקוד הגישה אין הרשאה אליו."); if (!r.ok) throw new Error("GitHub החזיר שגיאה " + r.status + ".");
+  const info = await r.json(); if (info.permissions && info.permissions.push === false) throw new Error("לקוד הגישה אין הרשאת כתיבה למאגר."); cloud.isPublic = info.private === false;
+  await flushSave(); if (store.mode !== "gh") cloud.local = IDX.list.slice();
+  store.mode = "gh"; cloud.on = true; cloud.conflict = false; cloud.touched.clear(); cloud.removed.clear(); try { localStorage.setItem("ufh_cloud", JSON.stringify({ repo: cloud.repo, token: cloud.token })); } catch (e) { }
+  resetProject(); const ix = await ghGet("index.json"); IDX = { v: 1, cur: null, list: ix && Array.isArray(ix.list) ? ix.list : [] }; let cur = null; try { cur = localStorage.getItem("ufh_cur_gh") || null; } catch (e) { }
+  setStatus("מחובר לענן"); renderAll(); if (cur && entryOf(cur)) await openProject(cur);
+}
+async function disconnectCloud() {
+  await flushSave(); try { localStorage.removeItem("ufh_cloud"); } catch (e) { } cloud.on = false; cloud.token = ""; cloud.conflict = false; store.mode = "local"; resetProject(); IDX = { v: 1, cur: null, list: [] }; cloud.local = null;
+  await restore(); setStatus("עובד מהמכשיר הזה בלבד"); renderAll();
+}
+async function refreshCloud(quiet) {
+  if (store.mode !== "gh") return; cloud.lastCheck = Date.now();
+  try { const ix = await ghGet("index.json"), rl = ix && Array.isArray(ix.list) ? ix.list : [], mine = new Map(IDX.list.map(x => [x.id, x]));
+    const merged = rl.filter(x => !cloud.removed.has(x.id)).map(x => cloud.touched.has(x.id) && mine.has(x.id) ? mine.get(x.id) : x); for (const id of cloud.touched) if (!merged.some(x => x.id === id) && mine.has(id)) merged.push(mine.get(id)); IDX.list = merged;
+    const e = entryOf(S.pid); if (e && GEO) { const path = keyPath(e.key), r = await gh("GET", path); if (r.ok) { const j = await r.json(); if (cloud.sha[path] && j.sha !== cloud.sha[path]) { if (dirty || saving) { cloud.conflict = true; setStatus("בענן יש גרסה חדשה יותר של הפרויקט"); } else { const pid = S.pid, st = S.step; S.pid = null; await openProject(pid); if (stepOk(st)) { S.step = st; } flash("הפרויקט עודכן ממכשיר אחר, ונטענה הגרסה החדשה."); } } } }
+    renderAll(); if (!quiet) flash("רשימת הפרויקטים עודכנה מהענן."); } catch (err) { if (!quiet) flash("לא הצלחתי להתעדכן מהענן. בדוק את החיבור לאינטרנט."); }
+}
+async function resolveConflict(keepMine) {
+  const e = entryOf(S.pid); if (!e) return;
+  if (keepMine) { const path = keyPath(e.key), r = await gh("GET", path); if (r.ok) cloud.sha[path] = (await r.json()).sha; cloud.conflict = false; dirty = true; await doSave(); renderAll(); }
+  else { const pid = S.pid; dirty = false; clearTimeout(saveTimer); cloud.conflict = false; S.pid = null; await openProject(pid); }
+}
+async function uploadLocal(le) {
+  const d0 = lsGet(le.key); if (!d0 || !d0.s) { flash("הפרויקט לא נמצא במכשיר."); return; } const p = JSON.parse(d0.s), id = "p" + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36), ne = { id, name: le.name, key: "p_" + id, gk: "g_" + id + "_", designer: p.designer || le.designer || "" };
+  setStatus("מעלה את ״" + le.name + "״ לענן…");
+  try { for (let i = 0; i < (p.geoChunks || 0); i++) { const d = lsGet(le.gk + i); if (!d) throw new Error("missing"); await putDoc(ne.gk + i, d, "תוכנית: " + le.name); } p.pid = id;
+    await putDoc(ne.key, { v: 1, s: JSON.stringify(p) }, (getMe() || "העלאה") + ": " + le.name); IDX.list.push(ne); cloud.touched.add(id); await saveIndex(); cloud.local = (cloud.local || []).filter(x => x.id !== le.id); setStatus("״" + le.name + "״ הועלה לענן"); renderAll(); }
+  catch (err) { setStatus(""); flash("ההעלאה של ״" + le.name + "״ נכשלה."); }
+}
+function cloudPanel(p) {
+  if (!WEB) return; p.append(el("h3", { text: "שמירה משותפת" }));
+  if (store.mode !== "gh") {
+    const cfg = cloudCfg() || {}, repo = el("input", { type: "text", value: cfg.repo || "moadi1987-eng/ufh-projects", "aria-label": "שם המאגר הפרטי", dir: "ltr", style: "flex:1" }), tok = el("input", { type: "password", value: "", placeholder: "github_pat_…", "aria-label": "קוד הגישה", dir: "ltr", autocomplete: "off", style: "flex:1" }), err = el("div", { class: "note warn", hidden: true });
+    p.append(el("p", { text: "כרגע הפרויקטים נשמרים רק במכשיר הזה. חיבור למאגר פרטי ב־GitHub שומר אותם בענן, וכל מי שמחזיק בקוד הגישה רואה את אותה רשימת פרויקטים." }),
+      el("label", { class: "dimf" }, el("span", { text: "מאגר", style: "min-width:5em" }), repo), el("label", { class: "dimf", style: "margin-top:8px" }, el("span", { text: "קוד גישה", style: "min-width:5em" }), tok), err,
+      el("div", { class: "row" }, el("button", { class: "btn primary", onclick: async ev => { const b = ev.currentTarget; b.disabled = true; err.hidden = true; setStatus("מתחבר…"); try { await connectCloud(repo.value, tok.value); } catch (e2) { setStatus(""); err.textContent = e2.message || "החיבור נכשל."; err.hidden = false; b.disabled = false; } } }, "התחבר")),
+      el("p", { class: "num", text: "קוד הגישה נשמר רק בדפדפן של המכשיר הזה, ונשלח רק ל־GitHub." }));
+    return;
+  }
+  p.append(el("div", { class: "note" }, el("strong", { text: "מחובר למאגר " + cloud.repo }), el("br"), "כל שמירה נכנסת למאגר, עם שם השומר והשעה. " + (getMe() ? "השם שלך במכשיר הזה: " + getMe() + "." : "כדי שיירשם מי שמר, מלא את השדה ״מתכנן״ בפרויקט כלשהו.")),
+    cloud.isPublic ? el("div", { class: "note warn", text: "שים לב: המאגר הזה פומבי, וכל אחד יכול לראות את התוכניות שבו. מומלץ להפוך אותו לפרטי בהגדרות המאגר ב־GitHub." }) : null,
+    el("div", { class: "row" }, el("button", { class: "btn small", onclick: () => refreshCloud(false) }, "רענן מהענן"), GEO ? el("button", { class: "btn small", onclick: async () => { clearTimeout(saveTimer); cloud.lastSave = 0; dirty = true; await doSave(); renderAll(); } }, "שמור עכשיו") : null, sureBtn("התנתק", "להתנתק מהענן?", disconnectCloud)));
+  if (cloud.local && cloud.local.length) p.append(el("p", { text: "פרויקטים שנשמרו רק במכשיר הזה. אפשר להעלות אותם לענן:" }), el("ul", { class: "list" }, cloud.local.map(le => el("li", null, el("span", { class: "name", text: le.name, title: le.name }), el("button", { class: "btn small", onclick: () => uploadLocal(le) }, "העלה לענן")))));
 }
 async function restore() {
   try {
@@ -741,6 +831,9 @@ async function initStore() {
   if (store.mode === "none") { try { localStorage.setItem("ufh_t", "1"); localStorage.removeItem("ufh_t"); store.mode = "local"; } catch (e) { } }
   await restore(); store.ready = true; renderAll();
   if (store.mode === "none") setStatus("השינויים לא נשמרים בתצוגה הזו"); else { if (IDX.list.length) saveIndex(); if (GEO && S.pid && S.source === "upload" && !S.geoChunks) saveGeo().then(scheduleSave); else if (dirty) scheduleSave(); }
+  if (WEB && store.mode === "local") { const cfg = cloudCfg(); if (cfg && cfg.repo && cfg.token) { setStatus("מתחבר לענן…"); try { await connectCloud(cfg.repo, cfg.token); } catch (e) { setStatus(""); flash("החיבור לענן נכשל: " + (e.message || "") + " עובדים בינתיים מהמכשיר."); renderAll(); } } }
+  window.addEventListener("beforeunload", ev => { if (store.mode === "gh" && (dirty || saving) && !cloud.conflict) { ev.preventDefault(); ev.returnValue = ""; } });
+  window.addEventListener("focus", () => { if (store.mode === "gh" && Date.now() - cloud.lastCheck > 30000) refreshCloud(true); });
 }
 function renderProj() {
   const ps = $("#projSel"); if (!ps) return; ps.hidden = !IDX.list.length; document.body.classList.toggle("hasproj", IDX.list.length > 0);
