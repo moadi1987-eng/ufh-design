@@ -172,7 +172,7 @@ async function createModule(moduleArg={}){var moduleRtn;var Module=moduleArg;var
 </script>
 <script>
 "use strict";
-const WEB = true, APP_VERSION = "0.9.1 (2026-12-04)";
+const WEB = true, APP_VERSION = "0.9.2 (2026-12-04)";
 /* ===== core logic (no DOM) ===== */
 const KB = {};
 "qwertyuiopasdfghjkl;zxcvbnm,.".split("").forEach((c, i) => { KB[c] = "/'קראטוןםפשדגכעיחלךףזסבהנמצתץ"[i]; });
@@ -297,27 +297,27 @@ const ROLE_GUESS = [
 ];
 function guessRole(name) { for (const [re, r] of ROLE_GUESS) if (re.test(name)) return r; return "ignore"; }
 
-/* cluster wall prims into separate plans */
+/* separate plans in one file: wall lines are drawn on a coarse grid, and lines that sit close together form one plan.
+   A sheet frame (a thin ring around everything, with its title block) is recognised and left out. */
 function clusterPlans(geo, roles) {
-  const boxes = [];
-  for (const pr of geo.prims) if (roles[geo.layers[pr.l]] === "wall") boxes.push(bboxOf(pr.p));
-  if (!boxes.length) return [];
-  let X0 = 1e30, Y0 = 1e30, X1 = -1e30, Y1 = -1e30;
-  for (const b of boxes) { X0 = Math.min(X0, b[0]); Y0 = Math.min(Y0, b[1]); X1 = Math.max(X1, b[2]); Y1 = Math.max(Y1, b[3]); }
-  const thr = 0.03 * Math.max(X1 - X0, Y1 - Y0);
-  const cell = thr || 1, grid = new Map(), par = boxes.map((_, i) => i);
-  const find = a => { while (par[a] !== a) { par[a] = par[par[a]]; a = par[a]; } return a; };
-  boxes.forEach((b, i) => {
-    for (let gx = Math.floor((b[0] - thr) / cell); gx <= Math.floor((b[2] + thr) / cell); gx++)
-      for (let gy = Math.floor((b[1] - thr) / cell); gy <= Math.floor((b[3] + thr) / cell); gy++) {
-        const k = gx + "," + gy; const o = grid.get(k); if (o == null) grid.set(k, i); else { const a = find(o), c = find(i); if (a !== c) par[a] = c; }
-      }
-  });
-  const m = new Map();
-  boxes.forEach((b, i) => { const r = find(i); const c = m.get(r) || [1e30, 1e30, -1e30, -1e30, 0]; c[0] = Math.min(c[0], b[0]); c[1] = Math.min(c[1], b[1]); c[2] = Math.max(c[2], b[2]); c[3] = Math.max(c[3], b[3]); c[4]++; m.set(r, c); });
-  let out = [...m.values()].filter(c => (c[4] >= 8 && (c[2] - c[0]) > 0.02 * (X1 - X0)) || ((c[2] - c[0]) > 0.15 * (X1 - X0) && (c[3] - c[1]) > 0.15 * (Y1 - Y0))).map(c => c.slice(0, 4));
+  const segs = []; let X0 = 1e30, Y0 = 1e30, X1 = -1e30, Y1 = -1e30;
+  for (const pr of geo.prims) { if (roles[geo.layers[pr.l]] !== "wall") continue; const p = pr.p; for (let k = 0; k + 3 < p.length; k += 2) { segs.push(p[k], p[k + 1], p[k + 2], p[k + 3]); X0 = Math.min(X0, p[k], p[k + 2]); X1 = Math.max(X1, p[k], p[k + 2]); Y0 = Math.min(Y0, p[k + 1], p[k + 3]); Y1 = Math.max(Y1, p[k + 1], p[k + 3]); } }
+  if (!segs.length) return []; const ext = Math.max(X1 - X0, Y1 - Y0) || 1, cell = ext / 180, W = Math.ceil((X1 - X0) / cell) + 7, H = Math.ceil((Y1 - Y0) / cell) + 7, ox = X0 - 3 * cell, oy = Y0 - 3 * cell;
+  const raw = new Uint8Array(W * H), cnt = new Int32Array(W * H), thick = new Uint8Array(W * H);
+  for (let i = 0; i < segs.length; i += 4) { const gx0 = (segs[i] - ox) / cell, gy0 = (segs[i + 1] - oy) / cell, gx1 = (segs[i + 2] - ox) / cell, gy1 = (segs[i + 3] - oy) / cell, steps = Math.max(1, Math.ceil(Math.max(Math.abs(gx1 - gx0), Math.abs(gy1 - gy0)) * 2));
+    for (let s = 0; s <= steps; s++) { const k = Math.floor(gy0 + (gy1 - gy0) * s / steps) * W + Math.floor(gx0 + (gx1 - gx0) * s / steps); raw[k] = 1; } cnt[Math.floor((gy0 + gy1) / 2) * W + Math.floor((gx0 + gx1) / 2)]++; }
+  const R = 2; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (raw[y * W + x]) for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H) thick[yy * W + xx] = 1; }
+  const comp = components(W, H, c => thick[c] === 1), n = comp.comps.length, st = []; for (let i = 0; i <= n; i++) st.push({ x0: W, y0: H, x1: -1, y1: -1, cells: 0, segs: 0 });
+  for (let c = 0; c < W * H; c++) { const id = comp.lab[c]; if (!id) continue; const s = st[id]; if (raw[c]) { const x = c % W, y = (c / W) | 0; s.cells++; if (x < s.x0) s.x0 = x; if (x > s.x1) s.x1 = x; if (y < s.y0) s.y0 = y; if (y > s.y1) s.y1 = y; } s.segs += cnt[c]; }
+  let list = st.filter(s => s.cells > 0).map(s => ({ s, w: s.x1 - s.x0 + 1, h: s.y1 - s.y0 + 1 }));
+  // a frame: few lines for its size, and it wraps around at least one other group
+  const inside = (a, b) => a !== b && b.s.x0 >= a.s.x0 && b.s.x1 <= a.s.x1 && b.s.y0 >= a.s.y0 && b.s.y1 <= a.s.y1;
+  list = list.filter(a => { if (a.w * a.h <= 0.3 * W * H) return true; const fillRatio = a.s.cells / (a.w * a.h); let inner = 0; for (const b of list) if (inside(a, b) && b.s.segs >= 6) inner += b.s.segs; return !(inner > 0 && (fillRatio < 0.045 || (fillRatio < 0.12 && inner >= 1.2 * a.s.segs))); });
+  let out = list.filter(a => (a.s.segs >= 8 && a.w > 0.03 * 180) || (a.w > 0.15 * 180 * (X1 - X0) / ext && a.h > 0.15 * 180 * (Y1 - Y0) / ext)).map(a => [ox + a.s.x0 * cell, oy + a.s.y0 * cell, ox + (a.s.x1 + 1) * cell, oy + (a.s.y1 + 1) * cell]);
+  // tighten each box to the wall lines that lie in it
+  out = out.map(b => { let x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30; for (let i = 0; i < segs.length; i += 4) { const mx = (segs[i] + segs[i + 2]) / 2, my = (segs[i + 1] + segs[i + 3]) / 2; if (mx < b[0] || mx > b[2] || my < b[1] || my > b[3]) continue; x0 = Math.min(x0, segs[i], segs[i + 2]); x1 = Math.max(x1, segs[i], segs[i + 2]); y0 = Math.min(y0, segs[i + 1], segs[i + 3]); y1 = Math.max(y1, segs[i + 1], segs[i + 3]); } return x1 > x0 ? [Math.max(x0, b[0] - cell), Math.max(y0, b[1] - cell), Math.min(x1, b[2] + cell), Math.min(y1, b[3] + cell)] : b; });
   if (!out.length) out = [[X0, Y0, X1, Y1]];   // a simple drawing made of a few lines is still one plan
-  out.sort((a, b) => a[0] - b[0]);
+  out.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   return out;
 }
 
@@ -995,7 +995,7 @@ const ROOM_COLORS = ["#2f7fb8", "#c26a2c", "#3e9a6b", "#8a62b8", "#b8497a", "#6f
 const UNIT_OPTS = [["מ״מ", 0.1], ["ס״מ", 1], ["מטר", 100], ["אינץ׳", 2.54]];
 const fmt = (v, d) => v.toLocaleString("he-IL", { minimumFractionDigits: d, maximumFractionDigits: d });
 
-function fresh() { return { v: 1, source: null, fileName: "", roles: {}, unit: null, unitOk: false, floors: [], cur: 0, step: 0, seq: 1, geoChunks: 0, set: Object.assign({}, DEF_SET), pid: null, name: "", designer: "" }; }
+function fresh() { return { v: 1, source: null, fileName: "", roles: {}, unit: null, unitOk: false, floors: [], cur: 0, step: 0, seq: 1, geoChunks: 0, set: Object.assign({}, DEF_SET), pid: null, name: "", designer: "", manualPlans: [] }; }
 function getMe() { try { return localStorage.getItem("ufh_me") || ""; } catch (e) { return ""; } }
 function setMe(v) { try { localStorage.setItem("ufh_me", v); } catch (e) { } }
 let PLAN = null, PLANKEY = "", EVAL = null, EVALKEY = "", TOP = null;
@@ -1020,14 +1020,14 @@ function runRank(forcePairs) { const f = curFloor(); setStatus("מחשב חלו�
 function loopState(l) { return l.len > S.set.limit ? "חריגה" : l.len > S.set.target ? "אזהרה" : "תקין"; }
 let S = fresh(), GEO = null, PBB = null, PROLE = null, clusters = [], clSel = new Set();
 let view = { s: 1, x: 0, y: 0 }, cw = 0, ch = 0, dpr = 1, ctx = null, cv = null, COL = {};
-let autoNote = "", tool = null, draft = [], sel = null, cursorPt = null, measure = null, splitA = null, undo = [], redo = [], drawQueued = false, snapPts = null;
+let LAYER_ORDER = null, autoNote = "", tool = null, draft = [], sel = null, cursorPt = null, measure = null, splitA = null, undo = [], redo = [], drawQueued = false, snapPts = null;
 
 const curFloor = () => S.floors[S.cur] || null;
 const uid = () => "i" + (S.seq++);
 
 /* ---------- geometry load ---------- */
 function setGeo(geo) {
-  GEO = geo; PBB = new Float64Array(geo.prims.length * 4);
+  GEO = geo; LAYER_ORDER = null; PBB = new Float64Array(geo.prims.length * 4);
   geo.prims.forEach((pr, i) => { const b = bboxOf(pr.p); PBB.set(b, i * 4); });
   let guessedNow = false; for (const l of geo.layers) if (!S.roles[l]) { S.roles[l] = geo.pdf ? "ignore" : guessRole(l); guessedNow = true; }
   if (guessedNow && geo.pdf) { S.pdf = true; if (geo.pages > 1) S.pdfPages = geo.pages; if (geo.wallGuess) { S.roles[geo.wallGuess] = "wall"; S.autoWall = geo.wallGuess; } }
@@ -1042,7 +1042,7 @@ function rolesChanged() {
   PROLE = new Uint8Array(GEO.prims.length);
   const idx = { ignore: 0, fixture: 1, opening: 2, stairs: 3, wall: 4 };
   GEO.prims.forEach((pr, i) => { PROLE[i] = idx[S.roles[GEO.layers[pr.l]]] || 0; });
-  clusters = clusterPlans(GEO, S.roles); snapPts = null;
+  clusters = clusterPlans(GEO, S.roles).concat(S.manualPlans || []); snapPts = null;
 }
 function allBBox() { let b = [1e30, 1e30, -1e30, -1e30]; for (let i = 0; i < PBB.length; i += 4) { if (!PROLE[i / 4] && clusters.length) continue; b[0] = Math.min(b[0], PBB[i]); b[1] = Math.min(b[1], PBB[i + 1]); b[2] = Math.max(b[2], PBB[i + 2]); b[3] = Math.max(b[3], PBB[i + 3]); } return b[0] < b[2] ? b : [0, 0, 1, 1]; }
 function fit(b, m) {
@@ -1152,7 +1152,7 @@ function draw() {
   // draft shape
   if (draft.length) {
     g.beginPath(); draft.forEach((p, i) => i ? g.lineTo(X(p[0]), Y(p[1])) : g.moveTo(X(p[0]), Y(p[1])));
-    if (tool === "rect" && cursorPt && draft.length === 1) { const a = draft[0]; g.rect(X(a[0]), Y(a[1]), (cursorPt[0] - a[0]) * view.s, -(cursorPt[1] - a[1]) * view.s); }
+    if ((tool === "rect" || tool === "plan") && cursorPt && draft.length === 1) { const a = draft[0]; g.rect(X(a[0]), Y(a[1]), (cursorPt[0] - a[0]) * view.s, -(cursorPt[1] - a[1]) * view.s); }
     else if (cursorPt) g.lineTo(X(cursorPt[0]), Y(cursorPt[1]));
     g.lineWidth = 2; g.strokeStyle = COL.supply; g.setLineDash([6, 4]); g.stroke(); g.setLineDash([]);
     g.fillStyle = COL.supply; for (const p of draft) { g.beginPath(); g.arc(X(p[0]), Y(p[1]), 4, 0, 6.3); g.fill(); }
@@ -1246,7 +1246,7 @@ const ptrs = new Map(); let gesture = null;
 function onDown(e) { cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.offsetX, y: e.offsetY, sx: e.offsetX, sy: e.offsetY, moved: false }); if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; gesture = { d: Math.hypot(a.x - b.x, a.y - b.y), s: view.s, wx: WX((a.x + b.x) / 2), wy: WY((a.y + b.y) / 2) }; } }
 function onMove(e) {
   const p = ptrs.get(e.pointerId);
-  if (!p) { if (tool && e.pointerType === "mouse") { cursorPt = snap(WX(e.offsetX), WY(e.offsetY)); redraw(); } return; }
+  if (!p) { if (tool && e.pointerType === "mouse") { cursorPt = tool === "plan" ? [WX(e.offsetX), WY(e.offsetY)] : snap(WX(e.offsetX), WY(e.offsetY)); redraw(); } return; }
   const dx = e.offsetX - p.x, dy = e.offsetY - p.y; p.x = e.offsetX; p.y = e.offsetY;
   if (Math.hypot(p.x - p.sx, p.y - p.sy) > 7) p.moved = true;
   if (ptrs.size === 1 && p.moved) { view.x -= dx / view.s; view.y += dy / view.s; redraw(); }
@@ -1257,11 +1257,11 @@ function onWheel(e) { e.preventDefault(); zoomAt(e.offsetX, e.offsetY, Math.exp(
 function zoomAt(px, py, k) { const wx = WX(px), wy = WY(py); view.s *= k; view.x = wx - px / view.s; view.y = wy + py / view.s; redraw(); }
 
 /* ---------- actions ---------- */
-function snap0() { return JSON.stringify({ floors: S.floors, seq: S.seq, roles: S.roles, unit: S.unit, unitOk: S.unitOk, cur: S.cur, set: S.set }); }
+function snap0() { return JSON.stringify({ floors: S.floors, seq: S.seq, roles: S.roles, unit: S.unit, unitOk: S.unitOk, cur: S.cur, set: S.set, manualPlans: S.manualPlans || [] }); }
 function histButtons() { const u = $("#undo"), r = $("#redo"); if (!u || !r) return; u.disabled = !(undo.length || draft.length || splitA || (measure && measure.length)); r.disabled = !redo.length; }
 function pushUndo() { undo.push(snap0()); if (undo.length > 60) undo.shift(); redo = []; histButtons(); }
 function commitName(e) { const s0 = e.target._snap; if (s0 && s0 !== snap0()) { undo.push(s0); redo = []; histButtons(); } e.target._snap = snap0(); }
-function applySnap(u) { const o = JSON.parse(u), rc = !!o.roles && JSON.stringify(o.roles) !== JSON.stringify(S.roles); S.floors = o.floors; S.seq = o.seq; if (o.roles) S.roles = o.roles; if (o.set) S.set = o.set; S.unit = o.unit; S.unitOk = !!o.unitOk && !!S.floors.length; S.cur = Math.max(0, Math.min(o.cur || 0, S.floors.length - 1)); if (rc && GEO) rolesChanged(); if (sel && !selShape()) sel = null; changed(); }
+function applySnap(u) { const o = JSON.parse(u), rc = !!o.roles && JSON.stringify(o.roles) !== JSON.stringify(S.roles); S.floors = o.floors; S.seq = o.seq; if (o.roles) S.roles = o.roles; if (o.set) S.set = o.set; const mpc = JSON.stringify(o.manualPlans || []) !== JSON.stringify(S.manualPlans || []); S.manualPlans = o.manualPlans || []; if (mpc && GEO && !rc) rolesChanged(); S.unit = o.unit; S.unitOk = !!o.unitOk && !!S.floors.length; S.cur = Math.max(0, Math.min(o.cur || 0, S.floors.length - 1)); if (rc && GEO) rolesChanged(); if (sel && !selShape()) sel = null; changed(); }
 function doUndo() {
   if (draft.length) { draft.pop(); if (!draft.length) cursorPt = null; renderAll(); return; }
   if (splitA) { splitA = null; renderAll(); return; }
@@ -1284,6 +1284,11 @@ function addShape(pts) {
 }
 function tap(wx, wy) {
   if (!GEO) return;
+  if (S.step === 2 && tool === "plan") {
+    if (!draft.length) { draft = [[wx, wy]]; cursorPt = [wx, wy]; renderAll(); return; }
+    const a = draft[0], b = [Math.min(a[0], wx), Math.min(a[1], wy), Math.max(a[0], wx), Math.max(a[1], wy)]; if (b[2] - b[0] < 1e-9 || b[3] - b[1] < 1e-9) return;
+    pushUndo(); (S.manualPlans = S.manualPlans || []).push(b); cancelTool(); rolesChanged(); clSel.clear(); clSel.add(clusters.length - 1); changed(); flash("התוכנית סומנה ונבחרה. לחץ ״צור קומה מהמסומן״."); return;
+  }
   if (S.step === 2) { const i = clusters.findIndex(b => wx >= b[0] && wx <= b[2] && wy >= b[1] && wy <= b[3]); if (i >= 0) { clSel.has(i) ? clSel.delete(i) : clSel.add(i); renderAll(); } return; }
   if (tool === "measure") { const p = snap(wx, wy); if (measure.length >= 2) measure = []; measure.push(p); renderAll(); return; }
   if (S.step === 7) { const f6 = curFloor(), ctx = plan(); if (!ctx) return; let best = -1, bd = 16 / view.s, bp = null;
@@ -1345,6 +1350,7 @@ function renderSteps() {
 function renderHint() {
   histButtons(); const h = $("#hint"); clearTimeout(flashTimer); let msg = null; const kids = [];
   if (tool === "rect") msg = draft.length ? "הקש על הפינה הנגדית." : "הקש על פינה אחת של המלבן.";
+  else if (tool === "plan") msg = draft.length ? "הקש על הפינה הנגדית של התוכנית." : "הקש על פינה אחת של התוכנית, קצת מחוץ לקירות.";
   else if (tool === "poly") { msg = draft.length < 3 ? "הקש על פינות הצורה לפי הסדר." : "הקש על הנקודה הראשונה, או לחץ ״סיום״."; if (draft.length >= 3) kids.push(el("button", { class: "btn small primary", onclick: finishPoly }, "סיום")); }
   else if (tool === "split") msg = !(sel && curFloor().rooms.some(r => r.id === sel.id)) ? "הקש על החדר שרוצים לפצל." : splitA ? "הקש על הנקודה השנייה בגבול החדר." : "הקש על נקודה בגבול החדר שממנה יתחיל קו הפיצול.";
   else if (tool === "merge") msg = !(sel && curFloor().rooms.some(r => r.id === sel.id)) ? "הקש על האזור הראשון." : "הקש על האזור הצמוד שרוצים לאחד איתו.";
@@ -1382,7 +1388,8 @@ function panelLayers(p) {
   if (S.autoWall && S.roles[S.autoWall] === "wall") p.append(el("div", { class: "note", text: "אף שכבה בקובץ לא נקראת בשם של קירות. לכן השכבה ״" + S.autoWall + "״, שיש בה הכי הרבה קווים, סומנה כקירות. אם הקירות בשכבה אחרת, שנה את התפקיד ברשימה." }));
   else if (!GEO.layers.some(l => S.roles[l] === "wall")) p.append(el("div", { class: "note warn", text: "אף שכבה לא מסומנת כקיר. בחר את התפקיד ״קיר״ לשכבה שבה משורטטים הקירות." }));
   const cnt = {}; GEO.prims.forEach(pr => { cnt[pr.l] = (cnt[pr.l] || 0) + 1; });
-  const order = GEO.layers.map((l, i) => i).filter(i => cnt[i]).sort((a, b) => ({ wall: 0, opening: 1, stairs: 2, fixture: 3, ignore: 4 }[S.roles[GEO.layers[a]]] - { wall: 0, opening: 1, stairs: 2, fixture: 3, ignore: 4 }[S.roles[GEO.layers[b]]]) || cnt[b] - cnt[a]);
+  if (!LAYER_ORDER) { const rank = { wall: 0, opening: 1, stairs: 2, fixture: 3, ignore: 4 }; LAYER_ORDER = GEO.layers.map((l, i) => i).filter(i => cnt[i]).sort((a, b) => (rank[S.roles[GEO.layers[a]]] - rank[S.roles[GEO.layers[b]]]) || cnt[b] - cnt[a]); }   // sorted once, when the file is opened; changing a role later does not move the row
+  const order = LAYER_ORDER;
   p.append(el("ul", { class: "list" }, order.map(i => { const name = GEO.layers[i];
     return el("li", null, el("span", { class: "sw", style: "background:var(--" + S.roles[name] + ")" }), el("span", { class: "name", text: name, title: name }), el("span", { class: "num", text: fmt(cnt[i], 0) }),
       el("select", { "aria-label": "תפקיד השכבה " + name, onchange: e => { pushUndo(); S.roles[name] = e.target.value; rolesChanged(); clSel.clear(); renderAll(); scheduleSave(); } }, ROLES.map(([v, t]) => el("option", { value: v, text: t, selected: S.roles[name] === v ? "" : null }))));
@@ -1390,10 +1397,14 @@ function panelLayers(p) {
 }
 function panelFloors(p) {
   p.append(el("h2", { text: "קומות" }));
-  if (!clusters.length) { p.append(el("div", { class: "note warn", text: "אף שכבה לא מסומנת כקיר. בשלב ״שכבות״ בוחרים את התפקיד ״קיר״ לשכבה שבה משורטטים הקירות." }), el("div", { class: "row" }, el("button", { class: "btn primary", onclick: () => go(1) }, "חזור לשכבות"))); return; }
-  p.append(el("p", { text: clusters.length > 1 ? "בקובץ נמצאו " + clusters.length + " תוכניות נפרדות. מסמנים תוכנית בהקשה עליה בשרטוט, ויוצרים ממנה קומה." : "בקובץ נמצאה תוכנית אחת. יוצרים ממנה קומה." }));
-  p.append(el("ul", { class: "list" }, clusters.map((b, i) => el("li", null, el("input", { type: "checkbox", id: "cl" + i, checked: clSel.has(i), onchange: e => { e.target.checked ? clSel.add(i) : clSel.delete(i); renderAll(); } }), el("label", { class: "name", for: "cl" + i, text: "תוכנית " + (i + 1) }),
-    el("span", { class: "num", text: S.unit ? floorDims({ bbox: b }, S.unit) : fmt(b[2] - b[0], 0) + " × " + fmt(b[3] - b[1], 0) + " יחידות" })))));
+  if (!GEO.layers.some(l => S.roles[l] === "wall")) { p.append(el("div", { class: "note warn", text: "אף שכבה לא מסומנת כקיר. בשלב ״שכבות״ בוחרים את התפקיד ״קיר״ לשכבה שבה משורטטים הקירות." }), el("div", { class: "row" }, el("button", { class: "btn primary", onclick: () => go(1) }, "חזור לשכבות"))); return; }
+  const nAuto = clusters.length - (S.manualPlans || []).length;
+  p.append(el("p", { text: (nAuto > 1 ? "בקובץ זוהו " + nAuto + " תוכניות נפרדות." : "בקובץ זוהתה תוכנית אחת.") + " מסמנים תוכנית בהקשה עליה בשרטוט ויוצרים ממנה קומה. אם הזיהוי לא מדויק, אפשר לסמן את גבולות התוכנית ידנית." }),
+    el("div", { class: "row" }, el("button", { class: "btn" + (tool === "plan" ? " on" : ""), onclick: () => setTool("plan") }, "סמן תוכנית ידנית")));
+  p.append(el("ul", { class: "list" }, clusters.map((b, i) => { const man = i >= nAuto;
+    return el("li", null, el("input", { type: "checkbox", id: "cl" + i, checked: clSel.has(i), onchange: e => { e.target.checked ? clSel.add(i) : clSel.delete(i); renderAll(); } }), el("label", { class: "name", for: "cl" + i, text: "תוכנית " + (i + 1) + (man ? " (ידנית)" : "") }),
+      el("span", { class: "num", text: S.unit ? floorDims({ bbox: b }, S.unit) : fmt(b[2] - b[0], 0) + " × " + fmt(b[3] - b[1], 0) + " יחידות" }),
+      man ? el("button", { class: "x", "aria-label": "מחק את הסימון הידני", onclick: () => { pushUndo(); S.manualPlans.splice(i - nAuto, 1); rolesChanged(); clSel.clear(); changed(); } }, "×") : null); })));
   p.append(el("div", { class: "row" }, el("button", { class: "btn primary", disabled: !clSel.size, onclick: () => {
     const b = [1e30, 1e30, -1e30, -1e30]; for (const i of clSel) { const c = clusters[i]; b[0] = Math.min(b[0], c[0]); b[1] = Math.min(b[1], c[1]); b[2] = Math.max(b[2], c[2]); b[3] = Math.max(b[3], c[3]); }
     pushUndo(); S.floors.push({ id: uid(), name: FLOOR_NAMES[S.floors.length] || "קומה " + (S.floors.length + 1), bbox: b, rooms: [], zones: [] }); S.cur = S.floors.length - 1; clSel.clear(); changed();

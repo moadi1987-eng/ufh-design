@@ -122,27 +122,27 @@ const ROLE_GUESS = [
 ];
 function guessRole(name) { for (const [re, r] of ROLE_GUESS) if (re.test(name)) return r; return "ignore"; }
 
-/* cluster wall prims into separate plans */
+/* separate plans in one file: wall lines are drawn on a coarse grid, and lines that sit close together form one plan.
+   A sheet frame (a thin ring around everything, with its title block) is recognised and left out. */
 function clusterPlans(geo, roles) {
-  const boxes = [];
-  for (const pr of geo.prims) if (roles[geo.layers[pr.l]] === "wall") boxes.push(bboxOf(pr.p));
-  if (!boxes.length) return [];
-  let X0 = 1e30, Y0 = 1e30, X1 = -1e30, Y1 = -1e30;
-  for (const b of boxes) { X0 = Math.min(X0, b[0]); Y0 = Math.min(Y0, b[1]); X1 = Math.max(X1, b[2]); Y1 = Math.max(Y1, b[3]); }
-  const thr = 0.03 * Math.max(X1 - X0, Y1 - Y0);
-  const cell = thr || 1, grid = new Map(), par = boxes.map((_, i) => i);
-  const find = a => { while (par[a] !== a) { par[a] = par[par[a]]; a = par[a]; } return a; };
-  boxes.forEach((b, i) => {
-    for (let gx = Math.floor((b[0] - thr) / cell); gx <= Math.floor((b[2] + thr) / cell); gx++)
-      for (let gy = Math.floor((b[1] - thr) / cell); gy <= Math.floor((b[3] + thr) / cell); gy++) {
-        const k = gx + "," + gy; const o = grid.get(k); if (o == null) grid.set(k, i); else { const a = find(o), c = find(i); if (a !== c) par[a] = c; }
-      }
-  });
-  const m = new Map();
-  boxes.forEach((b, i) => { const r = find(i); const c = m.get(r) || [1e30, 1e30, -1e30, -1e30, 0]; c[0] = Math.min(c[0], b[0]); c[1] = Math.min(c[1], b[1]); c[2] = Math.max(c[2], b[2]); c[3] = Math.max(c[3], b[3]); c[4]++; m.set(r, c); });
-  let out = [...m.values()].filter(c => (c[4] >= 8 && (c[2] - c[0]) > 0.02 * (X1 - X0)) || ((c[2] - c[0]) > 0.15 * (X1 - X0) && (c[3] - c[1]) > 0.15 * (Y1 - Y0))).map(c => c.slice(0, 4));
+  const segs = []; let X0 = 1e30, Y0 = 1e30, X1 = -1e30, Y1 = -1e30;
+  for (const pr of geo.prims) { if (roles[geo.layers[pr.l]] !== "wall") continue; const p = pr.p; for (let k = 0; k + 3 < p.length; k += 2) { segs.push(p[k], p[k + 1], p[k + 2], p[k + 3]); X0 = Math.min(X0, p[k], p[k + 2]); X1 = Math.max(X1, p[k], p[k + 2]); Y0 = Math.min(Y0, p[k + 1], p[k + 3]); Y1 = Math.max(Y1, p[k + 1], p[k + 3]); } }
+  if (!segs.length) return []; const ext = Math.max(X1 - X0, Y1 - Y0) || 1, cell = ext / 180, W = Math.ceil((X1 - X0) / cell) + 7, H = Math.ceil((Y1 - Y0) / cell) + 7, ox = X0 - 3 * cell, oy = Y0 - 3 * cell;
+  const raw = new Uint8Array(W * H), cnt = new Int32Array(W * H), thick = new Uint8Array(W * H);
+  for (let i = 0; i < segs.length; i += 4) { const gx0 = (segs[i] - ox) / cell, gy0 = (segs[i + 1] - oy) / cell, gx1 = (segs[i + 2] - ox) / cell, gy1 = (segs[i + 3] - oy) / cell, steps = Math.max(1, Math.ceil(Math.max(Math.abs(gx1 - gx0), Math.abs(gy1 - gy0)) * 2));
+    for (let s = 0; s <= steps; s++) { const k = Math.floor(gy0 + (gy1 - gy0) * s / steps) * W + Math.floor(gx0 + (gx1 - gx0) * s / steps); raw[k] = 1; } cnt[Math.floor((gy0 + gy1) / 2) * W + Math.floor((gx0 + gx1) / 2)]++; }
+  const R = 2; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (raw[y * W + x]) for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H) thick[yy * W + xx] = 1; }
+  const comp = components(W, H, c => thick[c] === 1), n = comp.comps.length, st = []; for (let i = 0; i <= n; i++) st.push({ x0: W, y0: H, x1: -1, y1: -1, cells: 0, segs: 0 });
+  for (let c = 0; c < W * H; c++) { const id = comp.lab[c]; if (!id) continue; const s = st[id]; if (raw[c]) { const x = c % W, y = (c / W) | 0; s.cells++; if (x < s.x0) s.x0 = x; if (x > s.x1) s.x1 = x; if (y < s.y0) s.y0 = y; if (y > s.y1) s.y1 = y; } s.segs += cnt[c]; }
+  let list = st.filter(s => s.cells > 0).map(s => ({ s, w: s.x1 - s.x0 + 1, h: s.y1 - s.y0 + 1 }));
+  // a frame: few lines for its size, and it wraps around at least one other group
+  const inside = (a, b) => a !== b && b.s.x0 >= a.s.x0 && b.s.x1 <= a.s.x1 && b.s.y0 >= a.s.y0 && b.s.y1 <= a.s.y1;
+  list = list.filter(a => { if (a.w * a.h <= 0.3 * W * H) return true; const fillRatio = a.s.cells / (a.w * a.h); let inner = 0; for (const b of list) if (inside(a, b) && b.s.segs >= 6) inner += b.s.segs; return !(inner > 0 && (fillRatio < 0.045 || (fillRatio < 0.12 && inner >= 1.2 * a.s.segs))); });
+  let out = list.filter(a => (a.s.segs >= 8 && a.w > 0.03 * 180) || (a.w > 0.15 * 180 * (X1 - X0) / ext && a.h > 0.15 * 180 * (Y1 - Y0) / ext)).map(a => [ox + a.s.x0 * cell, oy + a.s.y0 * cell, ox + (a.s.x1 + 1) * cell, oy + (a.s.y1 + 1) * cell]);
+  // tighten each box to the wall lines that lie in it
+  out = out.map(b => { let x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30; for (let i = 0; i < segs.length; i += 4) { const mx = (segs[i] + segs[i + 2]) / 2, my = (segs[i + 1] + segs[i + 3]) / 2; if (mx < b[0] || mx > b[2] || my < b[1] || my > b[3]) continue; x0 = Math.min(x0, segs[i], segs[i + 2]); x1 = Math.max(x1, segs[i], segs[i + 2]); y0 = Math.min(y0, segs[i + 1], segs[i + 3]); y1 = Math.max(y1, segs[i + 1], segs[i + 3]); } return x1 > x0 ? [Math.max(x0, b[0] - cell), Math.max(y0, b[1] - cell), Math.min(x1, b[2] + cell), Math.min(y1, b[3] + cell)] : b; });
   if (!out.length) out = [[X0, Y0, X1, Y1]];   // a simple drawing made of a few lines is still one plan
-  out.sort((a, b) => a[0] - b[0]);
+  out.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   return out;
 }
 
