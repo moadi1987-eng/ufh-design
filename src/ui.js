@@ -33,7 +33,7 @@ function setMe(v) { try { localStorage.setItem("ufh_me", v); } catch (e) { } }
 let PLAN = null, PLANKEY = "", EVAL = null, EVALKEY = "", TOP = null;
 function plan() {
   const f = curFloor(); if (!f || !S.unit || !GEO) return null;
-  const key = JSON.stringify([S.cur, f.rooms.map(r => [r.pts, r.heated, r.type]), f.zones.map(z => [z.pts, z.blocked]), S.roles, S.unit, S.set.offset, S.set.anyRoom, f.excl || []]);
+  const key = JSON.stringify([S.cur, f.rooms.map(r => [r.pts, r.heated, r.type]), f.zones.map(z => [z.pts, z.blocked]), S.roles, S.unit, S.set.offset, S.set.anyRoom, f.excl || [], f.incl || []]);
   if (key !== PLANKEY) { try { PLAN = planContext(GEO, S.roles, f, S.unit, S.set); } catch (e) { PLAN = null; } PLANKEY = key; EVAL = null; EVALKEY = ""; TOP = null; }
   return PLAN && !PLAN.error ? PLAN : null;
 }
@@ -43,12 +43,21 @@ function manRect(f, i) { const m = mansOf(f)[i], L = manLen(f, i) / S.unit, D = 
 function wallDir(p) { const inf = v => v == null ? Infinity : v, mh = Math.min(inf(rayHit(p[0], p[1], -1, 0)), inf(rayHit(p[0], p[1], 1, 0))), mv = Math.min(inf(rayHit(p[0], p[1], 0, -1)), inf(rayHit(p[0], p[1], 0, 1))); return mh < mv ? "v" : "h"; }
 function evalCur() {
   const f = curFloor(), ctx = plan(); if (!ctx || !mansOf(f).length) { EVAL = null; EVALKEY = ""; return null; }
-  const key = PLANKEY + JSON.stringify([f.mans.map(m => m.p), f.rooms.map(r => r.sp || 0), S.set.target, S.set.limit, S.set.spacing]);
+  const key = PLANKEY + JSON.stringify([f.mans.map(m => m.p), f.rooms.map(r => r.sp || 0), S.set.target, S.set.limit, S.set.spacing, S.set.maxPorts]);
   if (key !== EVALKEY) { const cells = f.mans.map(m => ctx.nearWalk(ctx.cellOf(m.p[0], m.p[1]))); EVAL = cells.some(c => c >= 0) ? evalManifold(ctx, f, S.set, cells, true) : null; if (EVAL) EVAL.cells = cells; if (EVAL) EVAL.paths = EVAL.loops.map(l => l.entry >= 0 ? pathTo(ctx, EVAL.dist, l.entry) : []); EVALKEY = key; }
   return EVAL;
 }
+/* lay the pipes; when a drawn loop comes out longer than the limit, undo its sharing or cut the room once more, and lay them again */
+function routeNow() {
+  const f = curFloor(), ctx = PLAN, cells = EVAL.cells, mansArg = mansOf(f).map((m, i) => ({ c: cells[i], dir: m.dir })), bump = {}, noMerge = []; let ev = EVAL;
+  for (let it = 0; it < 3; it++) { let rt; try { rt = routeAll(ctx, f, S.set, ev, mansArg, S.unit); } catch (e) { rt = { byp: {}, tags: {}, spir: [], man: [] }; } ev.route = rt; ev.spir = rt.spir;
+    const bad = rt.spir.filter(q => q.drawn > S.set.limit + 0.5); if (!bad.length || it === 2) break;
+    for (const q of bad) { const l = ev.loops[q.loop]; if ((l.rooms || []).length > 1) for (const r of l.rooms) noMerge.push(r); else bump[l.room] = (bump[l.room] || 0) + 1; }
+    const ne = evalManifold(ctx, f, S.set, cells, true, { bump, noMerge }); ne.cells = cells; ne.paths = ne.loops.map(l => l.entry >= 0 ? pathTo(ctx, ne.dist, l.entry) : []); ev = ne; }
+  EVAL = ev; EVAL.cen = null;
+}
 function chooseAlt(i) { const f = curFloor(), t = TOP && TOP.alts[i]; if (!t) return; pushUndo(); f.mans = t.mans.map(mm => ({ p: [mm.x, mm.y], dir: mm.dir, len: null })); changed(); }
-function runRank(forcePairs) { const f = curFloor(); setStatus("מחשב חלופות…"); setTimeout(() => { const c2 = plan(); const rk = c2 ? rankManifolds(c2, f, S.set, S.unit, f.src || null, forcePairs) : { singles: [], pairs: [], need: 0 }; const usePairs = rk.pairs.length > 0; TOP = { alts: usePairs ? rk.pairs : rk.singles, pairs: usePairs, need: rk.need }; setStatus(""); if (!TOP.alts.length) flash("לא נמצא קיר מתאים. סמן ״לאפשר גם בחללי מגורים״, או מקם ידנית."); renderAll(); }, 30); }
+function runRank(forcePairs) { const f = curFloor(); setStatus("מחשב חלופות…"); setTimeout(() => { const c2 = plan(); const rk = c2 ? rankManifolds(c2, f, S.set, S.unit, f.src || null, forcePairs) : { singles: [], pairs: [], need: 0 }; const usePairs = !!forcePairs && rk.pairs.length > 0; TOP = { alts: usePairs ? rk.pairs : rk.singles, pairs: usePairs, need: rk.need }; setStatus(""); if (!TOP.alts.length) flash("לא נמצא קיר מתאים. סמן ״לאפשר גם בחללי מגורים״, או מקם ידנית."); renderAll(); }, 30); }
 function loopState(l) { return l.len > S.set.limit ? "חריגה" : l.len > S.set.target ? "אזהרה" : "תקין"; }
 let S = fresh(), GEO = null, PBB = null, PROLE = null, clusters = [], clSel = new Set();
 let view = { s: 1, x: 0, y: 0 }, cw = 0, ch = 0, dpr = 1, ctx = null, cv = null, COL = {};
@@ -100,8 +109,7 @@ function offsetLine(pts, d) {   // parallel polyline; d > 0 is to the left of th
 }
 function loopCenter(l, i) {   // manifold -> room entry, and for Bypass onward along the wall to the turning point
   const rt = EVAL.route && EVAL.route.byp[i], lead = l.kind === "bypass" && rt && rt.length > 1 ? rt : (EVAL.paths[i] || []).slice().reverse(); if (l.kind !== "bypass") return lead;
-  const sm = PLAN.runs[l.run] && PLAN.runs[l.run].samples; if (!sm || !sm[l.a] || !sm[l.b]) return lead; const seg = [];
-  if (sm[l.a].c === l.entry) for (let k = l.a; k <= l.b; k++) seg.push([sm[k].x, sm[k].y]); else for (let k = l.b; k >= l.a; k--) seg.push([sm[k].x, sm[k].y]);
+  const sm = PLAN.runs[l.run] && PLAN.runs[l.run].samples; if (!sm || !l.path) return lead; const seg = l.path.map(k => [sm[k].x, sm[k].y]);
   const all = lead.concat(seg); return all.length > 2 ? openSimplify(all) : all;
 }
 function loopSide(l, c) {   // which side of a Bypass line faces the room (the return pipe runs there)
@@ -165,17 +173,16 @@ function draw() {
     } else if (rt) {
       const labels = [];
       // Bypass loops: out of their own pair of ports, to the wall, along it, and back the same way
-      EVAL.loops.forEach((l, i) => { if (l.kind !== "bypass") return; const sm = PLAN.runs[l.run] && PLAN.runs[l.run].samples; if (!sm || !sm[l.a] || !sm[l.b]) return; const run = [];
-        if (sm[l.a].c === l.entry) for (let k = l.a; k <= l.b; k++) run.push([sm[k].x, sm[k].y]); else for (let k = l.b; k >= l.a; k--) run.push([sm[k].x, sm[k].y]);
+      EVAL.loops.forEach((l, i) => { if (l.kind !== "bypass") return; const sm = PLAN.runs[l.run] && PLAN.runs[l.run].samples; if (!sm || !l.path) return; const run = l.path.map(k => [sm[k].x, sm[k].y]);
         const rs = run.length > 2 ? openSimplify(run) : run; if (rs.length < 2) return; const rr = offsetLine(rs, loopSide(l, rs) * gap), lead = rt.byp[i] && rt.byp[i].length > 1 ? rt.byp[i] : null; let sl = [], rl = [];
         if (lead) { const o1 = offsetLine(lead, gap / 2), o2 = offsetLine(lead, -gap / 2), q1 = o1[o1.length - 1], q2 = o2[o2.length - 1]; if (Math.hypot(q1[0] - rs[0][0], q1[1] - rs[0][1]) <= Math.hypot(q2[0] - rs[0][0], q2[1] - rs[0][1])) { sl = o1; rl = o2; } else { sl = o2; rl = o1; } }
         line(rl.concat(rr), COL.return, 1.5, DD); line(sl.concat(rs), COL.supply, 1.5); const e1 = rs[rs.length - 1], e2 = rr[rr.length - 1]; line([e1, e2], COL.supply, 1.5);
         g.beginPath(); g.arc(X((e1[0] + e2[0]) / 2), Y((e1[1] + e2[1]) / 2), 3.5, 0, 6.3); g.fillStyle = COL.paper; g.fill(); g.lineWidth = 1.5; g.strokeStyle = COL.supply; g.stroke();
         const dl = 2 * ((lead ? polyLen(lead) : 0) + polyLen(rs)) * unit / 100, mid = rs[(rs.length / 2) | 0]; labels.push([(rt.tags[i] || "B") + " · " + fmt(dl, 0) + " מ׳", mid[0], mid[1]]); });
       // room loops: the pair from the manifold, then the spiral
-      if (S.step >= 8) rt.spir.forEach(q => { const E = q.lead.length ? q.lead[q.lead.length - 1] : null; if (q.lead.length > 1) { line(offsetLine(q.lead, -gap / 2), COL.return, 1.3, DD); line(offsetLine(q.lead, gap / 2), COL.supply, 1.3); }
-        if (q.ret.length) line(E ? q.ret.concat([E]) : q.ret, COL.return, 1.3, DD); line((E ? [E] : []).concat(q.sup, q.ret.length ? [q.ret[0]] : (E ? [E] : [])), COL.supply, 1.3);
-        const c = q.sup.length ? q.sup[q.sup.length - 1] : E; if (c) labels.push([(q.tag || "F") + " · " + fmt(q.drawn, 0) + " מ׳", c[0], c[1]]); });
+      if (S.step >= 8) rt.spir.forEach(q => { let lc = null; (q.segs || [q]).forEach(sg => { const E = sg.lead.length ? sg.lead[sg.lead.length - 1] : null; if (sg.lead.length > 1) { line(offsetLine(sg.lead, -gap / 2), COL.return, 1.3, DD); line(offsetLine(sg.lead, gap / 2), COL.supply, 1.3); }
+          if (sg.ret.length) line(E ? sg.ret.concat([E]) : sg.ret, COL.return, 1.3, DD); line((E ? [E] : []).concat(sg.sup, sg.ret.length ? [sg.ret[0]] : (E ? [E] : [])), COL.supply, 1.3); if (!lc) lc = sg.sup.length ? sg.sup[sg.sup.length - 1] : E; });
+        if (lc) labels.push([(q.tag || "F") + " · " + fmt(q.drawn, 0) + " מ׳", lc[0], lc[1]]); });
       for (const t of labels) tagBox(t[0], t[1], t[2]);
     }
     PLAN.runs.forEach((r, i) => { if (r.off) line(r.pts, COL.muted, 2, [5, 5], 0.8); else if (!EVAL) line(r.pts, COL.supply, 2, [6, 5], 0.6); if (S.step === 7) { const p = r.pts[(r.pts.length / 2) | 0]; label(g, "קטע " + (i + 1), X(p[0]), Y(p[1]) - 12, r.off ? COL.muted : COL.supply, true); } });
@@ -341,7 +348,7 @@ function tap(wx, wy) {
   if (tool === "measure") { const p = snap(wx, wy); if (measure.length >= 2) measure = []; measure.push(p); renderAll(); return; }
   if (S.step === 7) { const f6 = curFloor(), ctx = plan(); if (!ctx) return; let best = -1, bd = 16 / view.s, bp = null;
     ctx.runs.forEach((r, i) => { for (const p of r.samples) { const d = Math.hypot(p.x - wx, p.y - wy); if (d < bd) { bd = d; best = i; bp = p; } } }); if (best < 0) return;
-    pushUndo(); const r = ctx.runs[best]; if (r.off) f6.excl = (f6.excl || []).filter(e => !r.samples.some(p => Math.hypot(p.x - e[0], p.y - e[1]) < 40 / S.unit)); else (f6.excl = f6.excl || []).push([bp.x, bp.y]); changed(); return; }
+    pushUndo(); toggleRun(f6, ctx.runs[best], bp); changed(); return; }
   if (S.step === 6) { const f7 = curFloor(); if (!f7) return;
     const ms = mansOf(f7);
     if (tool === "man0" || tool === "man1") { const i = tool === "man0" ? 0 : Math.min(1, ms.length), p = snap(wx, wy); pushUndo(); const m = { p, dir: wallDir(p), len: ms[i] ? ms[i].len : null }; if (i < ms.length) ms[i] = m; else ms.push(m); tool = null; changed(); return; }
@@ -518,15 +525,19 @@ function panelZones(p) {
   p.append(nextBtn("המשך לסעפת", 6));
 }
 function setNum(key, lo, hi) { return e => { const v = parseFloat(e.target.value); if (!(v >= lo && v <= hi)) { renderAll(); return; } pushUndo(); S.set[key] = v; TOP = null; changed(); }; }
+function toggleRun(f, r, at) {   // a marker near the stretch switches it off; a small separate ring is off by default and a marker switches it on
+  const near = e => r.samples.some(p => Math.hypot(p.x - e[0], p.y - e[1]) < 40 / S.unit), q = at || r.samples[(r.samples.length / 2) | 0];
+  if (r.off) { f.excl = (f.excl || []).filter(e => !near(e)); if (r.minor) (f.incl = f.incl || []).push([q.x, q.y]); } else { f.incl = (f.incl || []).filter(e => !near(e)); if (!r.minor) (f.excl = f.excl || []).push([q.x, q.y]); }
+}
 function bpInfo(i) { const ls = EVAL ? EVAL.loops.filter(l => l.kind === "bypass" && l.run === i) : []; if (!ls.length) return ""; return " · " + (ls.length === 1 ? "מעגל אחד, " : ls.length + " מעגלים, עד ") + fmt(Math.max.apply(null, ls.map(l => l.len)), 1) + " מ׳"; }
 function panelBypass(p) {
   const ctx = plan();
-  p.append(el("h2", { text: "Bypass" }), el("p", { text: "קווי ה־Bypass יוצאים מהסעפת ורצים הלוך וחזור לאורך הקירות החיצוניים, במרחק שנקבע מהקיר ומאזורים חסומים. אין להם ראש חשמלי והם פתוחים תמיד, כדי לשמור על סירקולציה קבועה במערכת. קטע ארוך מתחלק לכמה מעגלים. הקשה על קטע מבטלת או מחזירה אותו." }),
+  p.append(el("h2", { text: "Bypass" }), el("p", { text: "מעגלי ה־Bypass מקיפים את הבית: בדרך כלל שניים, שיוצאים מהסעפת לשני הכיוונים ונפגשים בצד הרחוק. כל אחד רץ לאורך הקירות, מסתובב וחוזר לסעפת באותו מסלול. אין להם ראש חשמלי והם פתוחים תמיד, כדי לשמור על סירקולציה קבועה. הקשה על המסלול מבטלת או מחזירה אותו." }),
     el("div", { class: "dimgrid" }, el("label", { class: "dimf" }, el("span", { text: "מרחק מהקיר, ס״מ", style: "min-width:8.5em" }), el("input", { type: "number", inputmode: "numeric", min: "5", max: "30", step: "5", value: String(S.set.offset), "aria-label": "מרחק ה־Bypass מהקיר בסנטימטרים", onchange: setNum("offset", 5, 30) }))));
   if (!ctx) { p.append(el("div", { class: "note warn", text: "אי אפשר לחשב את המסלול. ודא שסומנו חדרים בקומה." })); return; }
   if (!ctx.runs.length) p.append(el("div", { class: "note warn", text: "לא נמצאו קירות חיצוניים ליד חדרים מחוממים. בדוק את סימון החדרים ואת השדה ״מחומם״." }));
   else { const f = curFloor(); let tot = 0; ctx.runs.forEach(r => { if (!r.off) tot += r.len; });
-    p.append(el("ul", { class: "list" }, ctx.runs.map((r, i) => el("li", null, el("input", { type: "checkbox", id: "run" + i, checked: !r.off, onchange: () => { pushUndo(); if (r.off) f.excl = (f.excl || []).filter(e => !r.samples.some(q => Math.hypot(q.x - e[0], q.y - e[1]) < 40 / S.unit)); else { const q = r.samples[(r.samples.length / 2) | 0]; (f.excl = f.excl || []).push([q.x, q.y]); } changed(); } }), el("label", { class: "name", for: "run" + i, text: "קטע " + (i + 1) }), el("span", { class: "num", text: fmt(r.len, 1) + " מ׳" + bpInfo(i) })))),
+    p.append(el("ul", { class: "list" }, ctx.runs.map((r, i) => el("li", null, el("input", { type: "checkbox", id: "run" + i, checked: !r.off, onchange: () => { pushUndo(); toggleRun(f, r); changed(); } }), el("label", { class: "name", for: "run" + i, text: (r.closed ? "היקף הבית" : "קטע " + (i + 1)) + (r.minor ? " (אזור נפרד)" : "") }), el("span", { class: "num", text: fmt(r.len, 1) + " מ׳" + bpInfo(i) })))),
       el("div", { class: "note" }, el("strong", { text: "היקף חיצוני פעיל: " + fmt(tot, 1) + " מ׳" }), el("br"), "כל מעגל יוצא מהסעפת בקו אדום רציף, רץ לאורך הקיר, מסתובב בנקודה המסומנת בעיגול וחוזר לסעפת בקו כחול מקווקו.")); }
   p.append(nextBtn("המשך למעגלים", 8));
 }
@@ -542,7 +553,7 @@ function panelManifold(p) {
     el("div", { class: "row" }, el("label", { class: "chk" }, el("input", { type: "checkbox", checked: S.set.anyRoom, onchange: e => { pushUndo(); S.set.anyRoom = e.target.checked; changed(); } }), "לאפשר גם בחללי מגורים")),
     el("div", { class: "row" }, el("button", { class: "btn primary", onclick: () => runRank(false) }, TOP ? "חשב שוב" : "הצע מיקומים"), el("button", { class: "btn", onclick: () => runRank(true) }, "הצע שתי סעפות")));
   if (TOP && TOP.alts.length) {
-    if (TOP.pairs && TOP.need > maxP) p.append(el("div", { class: "note warn", text: "סעפת אחת תצטרך לפחות " + TOP.need + " מעגלים, יותר מהמקסימום של " + maxP + ". לכן מוצעות חלופות עם שתי סעפות." }));
+    if (!TOP.pairs && TOP.need > maxP) p.append(el("div", { class: "note warn", text: "גם במיקום הטוב ביותר נדרשים " + TOP.need + " מעגלים, יותר מ־" + maxP + " היציאות של סעפת אחת. בשלב ״מעגלים״ תופיע הצעה איך לצמצם, ואפשר גם ללחוץ ״הצע שתי סעפות״." }));
     p.append(el("ul", { class: "list" }, TOP.alts.map((t, i) => { const on = ms.length === t.mans.length && t.mans.every((mm, k) => Math.hypot(ms[k].p[0] - mm.x, ms[k].p[1] - mm.y) < 1e-6);
       return el("li", { class: "stack" + (on ? " sel" : "") }, el("div", { class: "line" }, el("span", { class: "tag", text: String(i + 1) }), el("strong", { class: "name", text: "ב" + t.mans.map(mm => f.rooms[mm.room].name).join(" + ") }), el("button", { class: "btn small" + (on ? " on" : ""), onclick: () => chooseAlt(i) }, on ? "נבחרה" : "בחר")),
         el("div", { class: "num", style: "white-space:normal;flex:1 1 100%", text: (t.mans.length > 1 ? t.portsBy.join(" + ") : t.ports) + " מעגלים · הארוך " + fmt(t.max, 1) + " מ׳ · צנרת מעבר " + fmt(t.transit, 0) + " מ׳ · " + hiddenWord(t.hidden) + (t.src != null ? " · " + fmt(t.src, 1) + " מ׳ ממקור החום" : "") + (t.over ? " · חורג ב־" + t.over + " מעגלים" : "") + (t.tight ? " · הקיר קצר לסעפת" : "") + (t.viol ? " · " + t.viol + " חריגות אורך" : "") })); })));
@@ -556,26 +567,43 @@ function panelManifold(p) {
           el("button", { class: "btn small", onclick: () => { pushUndo(); m.dir = m.dir === "v" ? "h" : "v"; changed(); } }, "סובב"))); })));
     const anyOver = ms.some((m, i) => (e.portsBy[i] || 0) > maxP);
     p.append(el("div", { class: "note" + (e.viol || anyOver ? " warn" : "") }, el("strong", { text: "סך הכול " + e.ports + " מעגלים, " + fmt(e.total, 0) + " מ׳ צנרת" }), el("br"), "המעגל הארוך ביותר " + fmt(e.max, 1) + " מ׳" + (e.viol ? ", " + e.viol + " מעגלים חורגים מגבול האורך." : e.warn ? ", " + e.warn + " מעגלים מעל היעד." : ", וכולם בתוך היעד."),
-      anyOver ? el("div", { text: ms.length > 1 ? "גם בשתי סעפות יש סעפת עם יותר מ־" + maxP + " מעגלים. אפשר להגדיל מרווח בחדרים, לבטל חימום בחדרים, או להזיז סעפת." : "הסעפת צריכה יותר מ־" + maxP + " מעגלים. לחץ ״הצע שתי סעפות״ כדי לפצל." }) : null));
+      anyOver ? el("div", { text: ms.length > 1 ? "גם בשתי סעפות יש סעפת עם יותר מ־" + maxP + " מעגלים. אפשר להגדיל מרווח בחדרים, לבטל חימום בחדרים, או להזיז סעפת." : "הסעפת צריכה יותר מ־" + maxP + " מעגלים. בשלב ״מעגלים״ מופיעה הצעה איך להיכנס ב־" + maxP + ", ואפשר גם ללחוץ ״הצע שתי סעפות״." }) : null));
   }
   p.append(el("div", { class: "next" }, el("button", { class: "btn primary", disabled: !ms.length, onclick: () => go(7) }, "המשך ל־Bypass")));
+}
+/* when the loops do not fit the manifold: which rooms could take a wider spacing so that they do */
+function fitPlan(f, e) {
+  if (e.fit !== undefined) return e.fit; e.fit = null; const ctx = plan(); if (!ctx || !EVAL || !EVAL.cells) return null; const wet = ["חדר רחצה", "שירותים"], saved = f.rooms.map(r => r.sp), chosen = []; let over = e.over;
+  const order = f.rooms.map((r, i) => i).filter(i => f.rooms[i].heated && !wet.includes(f.rooms[i].type) && (f.rooms[i].sp || S.set.spacing) < 20).sort((a, b) => ctx.areaPipe[b] - ctx.areaPipe[a]);
+  for (const i of order) { if (over <= 0) break; f.rooms[i].sp = 20; const t = evalManifold(ctx, f, S.set, EVAL.cells, false); if (t.over < over) { over = t.over; chosen.push(i); } else f.rooms[i].sp = saved[i]; }
+  f.rooms.forEach((r, i) => { if (saved[i] === undefined) delete r.sp; else r.sp = saved[i]; }); e.fit = { rooms: chosen, over }; return e.fit;
+}
+function fitNote(f, e) {
+  const fit = fitPlan(f, e), box = el("div", { class: "note warn" }, el("strong", { text: "המעגלים לא נכנסים בסעפת אחת." }), el("br"));
+  if (fit && fit.rooms.length) { box.append((fit.over <= 0 ? "אפשר להיכנס ביציאות הקיימות אם מגדילים את המרווח ל־20 ס״מ ב: " : "הגדלת המרווח ל־20 ס״מ מקטינה את החוסר ל־" + fit.over + " יציאות. החדרים: ") + fit.rooms.map(i => f.rooms[i].name).join(", ") + ".",
+    el("div", { class: "row" }, el("button", { class: "btn small", onclick: () => { pushUndo(); for (const i of fit.rooms) f.rooms[i].sp = 20; changed(); } }, "החל מרווח 20 בחדרים האלה"))); }
+  box.append(el("div", { text: "אפשרויות נוספות: לבטל חימום בחדר שלא צריך אותו, להעלות את מספר היציאות בשלב ״סעפת״, או להוסיף שם סעפת שנייה." }));
+  return box;
 }
 function panelLoops(p) {
   const f = curFloor(), e = evalCur();
   p.append(el("h2", { text: "מעגלים" }));
   const ms = mansOf(f), two = ms.length > 1, maxP = S.set.maxPorts;
   if (!ms.length || !e) { p.append(el("div", { class: "note warn", text: "קודם ממקמים את הסעפת." })); return; }
-  p.append(el("p", { text: "אורך כל מעגל מחושב לפי השטח חלקי המרווח, ועוד פעמיים המרחק מהסעפת. חדר שחורג מהיעד מפוצל למעגלים שווים." }),
+  const nB = e.nByp || 0, budget = e.budget || maxP * ms.length;
+  p.append(el("p", { text: "בסעפת יש מספר יציאות קבוע. מעגלי ה־Bypass תופסים את שלהם, והחדרים מתחלקים בשאר: חדר גדול מפוצל למעגלים שווים, וחדרים קטנים וסמוכים חולקים מעגל אחד כדי שלא ייצאו מעגלים קצרים." }),
+    el("div", { class: "note" + (e.over ? " warn" : "") }, el("strong", { text: e.ports + " מעגלים מתוך " + budget + " יציאות" }), el("br"), nB + " מעגלי Bypass ו־" + (e.ports - nB) + " מעגלי חדרים." + (e.over ? " חסרות " + e.over + " יציאות." : "")),
     el("div", { class: "dimgrid" }, el("label", { class: "dimf" }, el("span", { text: "יעד, מ׳" }), el("input", { type: "number", inputmode: "numeric", min: "40", max: "150", step: "5", value: String(S.set.target), "aria-label": "אורך יעד למעגל במטרים", onchange: setNum("target", 40, 150) })),
       el("label", { class: "dimf" }, el("span", { text: "גבול, מ׳" }), el("input", { type: "number", inputmode: "numeric", min: "40", max: "200", step: "5", value: String(S.set.limit), "aria-label": "אורך מרבי למעגל במטרים", onchange: setNum("limit", 40, 200) }))));
   const row = (name, sp, n, len, st, note, m) => el("tr", { class: st === "תקין" ? null : "bad" }, el("td", null, name, note ? el("div", { class: "num", text: note }) : null), two ? el("td", { class: "n", text: String(m + 1) }) : null, el("td", null, sp), el("td", { class: "n", text: String(n) }), el("td", { class: "n", text: fmt(len, 1) }), el("td", { text: st }));
   const rows = [];
   e.loops.forEach((l, li) => { if (l.kind !== "bypass") return; rows.push(row((e.route && e.route.tags[li] ? e.route.tags[li] + " · " : "") + "Bypass, קטע " + (l.run + 1) + (e.loops.filter(q => q.kind === "bypass" && q.run === l.run).length > 1 ? " חלק " + l.part : ""), "", 1, l.len, loopState(l), (l.unreachable ? "המרחק לסעפת הוא הערכה" : fmt(l.seg, 1) + " מ׳ לאורך הקיר") + " · ללא ראש חשמלי", l.m)); });
   e.loops.forEach((l, li) => { if (l.kind !== "room") return; const r = f.rooms[l.room], parts = (e.spir || []).filter(q => q.loop === li), dr = parts.map(q => fmt(q.drawn, 1)), drMax = parts.reduce((m, q) => Math.max(m, q.drawn), 0), low = parts.some(q => q.covered < 0.85),
-      notes = [l.unreachable ? "לא נמצא פתח לחדר, המרחק הוא הערכה" : null, dr.length ? "בשרטוט: " + dr.join(", ") + " מ׳" : null, low ? "חלק מהשטח לא כוסה" : null].filter(Boolean).join(" · "), st = drMax > S.set.limit ? "חריגה" : (drMax > S.set.target && loopState(l) === "תקין") ? "אזהרה" : loopState(l);
-    rows.push(row((parts.length && parts[0].tag ? parts.map(q => q.tag).join(", ") + " · " : "") + l.name, el("select", { "aria-label": "מרווח בחדר " + l.name, style: "min-height:30px;padding:2px 4px", onchange: ev => { pushUndo(); r.sp = +ev.target.value; changed(); } }, [10, 15, 20].map(v => el("option", { value: String(v), text: String(v), selected: (r.sp || S.set.spacing) === v ? "" : null }))), l.n, l.len, st, notes || null, l.m)); });
+      notes = [(l.rooms || []).length > 1 ? "מעגל משותף לכמה חדרים" : null, parts.some(q => q.wall) ? "בתוכנית אין פתח לחדר, הצנרת עוברת דרך קיר" : null, dr.length ? "בשרטוט: " + dr.join(", ") + " מ׳" : null, low ? "חלק מהשטח לא כוסה" : null].filter(Boolean).join(" · "), st = drMax > S.set.limit ? "חריגה" : (drMax > S.set.target && loopState(l) === "תקין") ? "אזהרה" : loopState(l);
+    rows.push(row((parts.length && parts[0].tag ? parts.map(q => q.tag).join(", ") + " · " : "") + l.name, el("select", { "aria-label": "מרווח בחדר " + l.name, style: "min-height:30px;padding:2px 4px", onchange: ev => { pushUndo(); for (const ri of (l.rooms || [l.room])) f.rooms[ri].sp = +ev.target.value; changed(); } }, [10, 15, 20].map(v => el("option", { value: String(v), text: String(v), selected: (r.sp || S.set.spacing) === v ? "" : null }))), l.n, l.len, st, notes || null, l.m)); });
   p.append(el("div", { class: "scroll" }, el("table", { class: "sum" }, el("thead", null, el("tr", null, el("th", { text: "מעגל" }), two ? el("th", { class: "n", text: "סעפת" }) : null, el("th", { text: "מרווח" }), el("th", { class: "n", text: "כמות" }), el("th", { class: "n", text: "אורך, מ׳" }), el("th", { text: "מצב" }))), el("tbody", null, rows))),
     el("div", { class: "note" + (e.viol ? " warn" : "") }, el("strong", { text: "סך הכול " + e.ports + " מעגלים, " + fmt(e.total, 0) + " מ׳ צנרת" }), el("br"), "המעגל הארוך ביותר " + fmt(e.max, 1) + " מ׳, והקצר ביותר " + fmt(e.min, 1) + " מ׳.", el("div", { text: ms.map((m, i) => (two ? "סעפת " + (i + 1) : "הסעפת") + ": " + (e.portsBy[i] || 0) + " מעגלים, באורך " + manLen(f, i) + " ס״מ" + ((e.portsBy[i] || 0) > maxP ? " (מעל המקסימום של " + maxP + ")" : "")).join(" · ") }), el("div", { text: e.loops.some(l => l.kind === "bypass") ? "ראשים חשמליים: " + (e.ports - e.loops.filter(l => l.kind === "bypass").length) + ". מעגלי ה־Bypass פתוחים תמיד, בלי ראש חשמלי." : "אין מעגל Bypass פעיל, ולכן אין סירקולציה קבועה כשכל הראשים החשמליים סגורים." })),
+    e.over ? fitNote(f, e) : null,
     el("p", { text: "צנרת המעבר רצה לאורך הקירות, זוג ליד זוג, והספירלות ממלאות את השטח שנשאר. העמודה ״אורך״ היא חישוב, ומתחת לשם החדר מופיע האורך שנמדד מהשרטוט, לכל מעגל בנפרד. המצב נקבע לפי הארוך מביניהם." }), nextBtn("המשך לסיכום", 9));
 }
 function panelSummary(p) {
@@ -598,7 +626,7 @@ function panelSummary(p) {
 }
 function renderPanel() { const p = $("#panel"); const top = p.scrollTop; p.replaceChildren();
   if (store.mode === "gh" && cloud.conflict && GEO) p.append(el("div", { class: "note warn" }, el("strong", { text: "מישהו אחר שמר גרסה חדשה של הפרויקט הזה." }), el("br"), "השינויים שלך עוד לא נשמרו בענן. בוחרים איזו גרסה להשאיר:", el("div", { class: "row" }, el("button", { class: "btn small", onclick: () => resolveConflict(false) }, "טען את הגרסה מהענן"), sureBtn("שמור את שלי במקומה", "לדרוס את הגרסה שבענן?", () => resolveConflict(true))))); [panelImport, panelLayers, panelFloors, panelScale, panelRooms, panelZones, panelManifold, panelBypass, panelLoops, panelSummary][S.step](p); p.scrollTop = top; }
-function renderAll() { renderProj(); if (!stepOk(S.step)) S.step = GEO ? Math.min(S.step, S.floors.length ? 3 : 2) : 0; if (S.step > 9) S.step = 9; if (GEO && S.step >= 6 && S.step <= 8) { plan(); evalCur(); if (S.step >= 7 && EVAL && !EVAL.route) { try { EVAL.route = routeAll(PLAN, curFloor(), S.set, EVAL, mansOf(curFloor()).map((m, i) => ({ c: EVAL.cells[i], dir: m.dir })), S.unit); } catch (e) { EVAL.route = { byp: {}, tags: {}, spir: [], man: [] }; } EVAL.spir = EVAL.route.spir; EVAL.cen = null; } } $("#empty").hidden = !!GEO; renderSteps(); renderPanel(); renderHint(); redraw(); }
+function renderAll() { renderProj(); if (!stepOk(S.step)) S.step = GEO ? Math.min(S.step, S.floors.length ? 3 : 2) : 0; if (S.step > 9) S.step = 9; if (GEO && S.step >= 6 && S.step <= 8) { plan(); evalCur(); if (S.step >= 7 && EVAL && !EVAL.route) routeNow(); } $("#empty").hidden = !!GEO; renderSteps(); renderPanel(); renderHint(); redraw(); }
 
 /* ---------- import ---------- */
 function resetProject() { S = fresh(); GEO = null; PLAN = null; PLANKEY = ""; EVAL = null; EVALKEY = ""; TOP = null; undo = []; redo = []; clSel.clear(); cancelTool(); sel = null; histButtons(); }
