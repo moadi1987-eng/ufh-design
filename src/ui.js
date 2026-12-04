@@ -43,17 +43,18 @@ function manRect(f, i) { const m = mansOf(f)[i], L = manLen(f, i) / S.unit, D = 
 function wallDir(p) { const inf = v => v == null ? Infinity : v, mh = Math.min(inf(rayHit(p[0], p[1], -1, 0)), inf(rayHit(p[0], p[1], 1, 0))), mv = Math.min(inf(rayHit(p[0], p[1], 0, -1)), inf(rayHit(p[0], p[1], 0, 1))); return mh < mv ? "v" : "h"; }
 function evalCur() {
   const f = curFloor(), ctx = plan(); if (!ctx || !mansOf(f).length) { EVAL = null; EVALKEY = ""; return null; }
-  const key = PLANKEY + JSON.stringify([f.mans.map(m => m.p), f.rooms.map(r => r.sp || 0), S.set.target, S.set.limit, S.set.spacing, S.set.maxPorts]);
+  const key = PLANKEY + JSON.stringify([f.mans.map(m => m.p), f.rooms.map(r => r.sp || 0), S.set.target, S.set.limit, S.set.spacing, S.set.maxPorts, S.set.crossWalls]);
   if (key !== EVALKEY) { const cells = f.mans.map(m => ctx.nearWalk(ctx.cellOf(m.p[0], m.p[1]))); EVAL = cells.some(c => c >= 0) ? evalManifold(ctx, f, S.set, cells, true) : null; if (EVAL) EVAL.cells = cells; if (EVAL) EVAL.paths = EVAL.loops.map(l => l.entry >= 0 ? pathTo(ctx, EVAL.dist, l.entry) : []); EVALKEY = key; }
   return EVAL;
 }
-/* lay the pipes; when a drawn loop comes out longer than the limit, undo its sharing or cut the room once more, and lay them again */
+/* lay the pipes, then feed what was actually laid back into the loop count: how much floor the transit pipes cover in the rooms they
+   cross, how far each room really is, and whether a drawn loop came out longer than the limit. Then lay them again. */
 function routeNow() {
-  const f = curFloor(), ctx = PLAN, cells = EVAL.cells, mansArg = mansOf(f).map((m, i) => ({ c: cells[i], dir: m.dir })), bump = {}, noMerge = []; let ev = EVAL;
-  for (let it = 0; it < 3; it++) { let rt; try { rt = routeAll(ctx, f, S.set, ev, mansArg, S.unit); } catch (e) { rt = { byp: {}, tags: {}, spir: [], man: [] }; } ev.route = rt; ev.spir = rt.spir;
-    const bad = rt.spir.filter(q => q.drawn > S.set.limit + 0.5); if (!bad.length || it === 2) break;
-    for (const q of bad) { const l = ev.loops[q.loop]; if ((l.rooms || []).length > 1) for (const r of l.rooms) noMerge.push(r); else bump[l.room] = (bump[l.room] || 0) + 1; }
-    const ne = evalManifold(ctx, f, S.set, cells, true, { bump, noMerge }); ne.cells = cells; ne.paths = ne.loops.map(l => l.entry >= 0 ? pathTo(ctx, ne.dist, l.entry) : []); ev = ne; }
+  const f = curFloor(), ctx = PLAN, cells = EVAL.cells, mansArg = mansOf(f).map((m, i) => ({ c: cells[i], dir: m.dir })), adj = { bump: {}, noMerge: [] }, sig = e => JSON.stringify(e.loops.map(l => [l.rooms || l.run, l.n])); let ev = EVAL;
+  for (let it = 0; it < 4; it++) { let rt; try { rt = routeAll(ctx, f, S.set, ev, mansArg, S.unit); } catch (e) { rt = { byp: {}, tags: {}, spir: [], man: [] }; } ev.route = rt; ev.spir = rt.spir; if (it === 3 || !rt.through) break;
+    const bad = it === 0 ? [] : rt.spir.filter(q => q.drawn > S.set.limit + 0.5); /* the first pass only measures; lengths are judged once the loop count rests on measured routes */ for (const q of bad) { const l = ev.loops[q.loop]; if ((l.rooms || []).length > 1) for (const r of l.rooms) adj.noMerge.push(r); else adj.bump[l.room] = (adj.bump[l.room] || 0) + 1; }
+    adj.throughM = rt.through; adj.leadM = rt.leadOf; const ne = evalManifold(ctx, f, S.set, cells, true, adj); if (it > 0 && !bad.length && sig(ne) === sig(ev)) break; if (it === 0 && sig(ne) === sig(ev) && !rt.spir.some(q => q.drawn > S.set.limit + 0.5)) break;
+    ne.cells = cells; ne.paths = ne.loops.map(l => l.entry >= 0 ? pathTo(ctx, ne.dist, l.entry) : []); ev = ne; }
   EVAL = ev; EVAL.cen = null;
 }
 function chooseAlt(i) { const f = curFloor(), t = TOP && TOP.alts[i]; if (!t) return; pushUndo(); f.mans = t.mans.map(mm => ({ p: [mm.x, mm.y], dir: mm.dir, len: null })); changed(); }
@@ -106,6 +107,19 @@ function offsetLine(pts, d) {   // parallel polyline; d > 0 is to the left of th
   const nrm = i => { const a = p[i], b = p[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]); return [-(b[1] - a[1]) / L, (b[0] - a[0]) / L]; };
   for (let i = 0; i < n; i++) { const n1 = nrm(Math.max(0, i - 1)), n2 = nrm(Math.min(n - 2, i)), den = 1 + n1[0] * n2[0] + n1[1] * n2[1], k = 1 / Math.max(0.3, den); out.push([p[i][0] + d * (n1[0] + n2[0]) * k, p[i][1] + d * (n1[1] + n2[1]) * k]); }
   return out;
+}
+function offsetVar(p, d) {   // like offsetLine, with its own distance at every point
+  const n = p.length, out = []; if (n < 2) return out; const nrm = i => { const a = p[i], b = p[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [-(b[1] - a[1]) / L, (b[0] - a[0]) / L]; };
+  for (let i = 0; i < n; i++) { const n1 = nrm(Math.max(0, i - 1)), n2 = nrm(Math.min(n - 2, i)), den = 1 + n1[0] * n2[0] + n1[1] * n2[1], k = 1 / Math.max(0.3, den); out.push([p[i][0] + d[i] * (n1[0] + n2[0]) * k, p[i][1] + d[i] * (n1[1] + n2[1]) * k]); }
+  return out;
+}
+function pairLines(lead, gNear, gFar, L0) {   // [one pipe, the other]: gNear apart for the first L0 of the way, then widening to gFar
+  const pts = []; for (const q of lead) { const l = pts[pts.length - 1]; if (!l || Math.hypot(q[0] - l[0], q[1] - l[1]) > 1e-9) pts.push(q); } if (pts.length < 2) return [[], []];
+  if (!(L0 > 0) || gFar <= gNear) return [offsetLine(pts, gFar / 2), offsetLine(pts, -gFar / 2)];
+  const T = (gFar - gNear) * 1.5, cuts = [L0, L0 + T], full = [pts[0]], s = [0]; let acc = 0;
+  for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], b = pts[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]); for (const cu of cuts) if (cu > acc + 1e-9 && cu < acc + L - 1e-9) { const t = (cu - acc) / L; full.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); s.push(cu); } acc += L; full.push(b); s.push(acc); }
+  const half = v => (v <= L0 ? gNear : v >= L0 + T ? gFar : gNear + (gFar - gNear) * (v - L0) / T) / 2, d = s.map(half);
+  return [offsetVar(full, d), offsetVar(full, d.map(v => -v))];
 }
 function loopCenter(l, i) {   // manifold -> room entry, and for Bypass onward along the wall to the turning point
   const rt = EVAL.route && EVAL.route.byp[i], lead = l.kind === "bypass" && rt && rt.length > 1 ? rt : (EVAL.paths[i] || []).slice().reverse(); if (l.kind !== "bypass") return lead;
@@ -180,8 +194,10 @@ function draw() {
         g.beginPath(); g.arc(X((e1[0] + e2[0]) / 2), Y((e1[1] + e2[1]) / 2), 3.5, 0, 6.3); g.fillStyle = COL.paper; g.fill(); g.lineWidth = 1.5; g.strokeStyle = COL.supply; g.stroke();
         const dl = 2 * ((lead ? polyLen(lead) : 0) + polyLen(rs)) * unit / 100, mid = rs[(rs.length / 2) | 0]; labels.push([(rt.tags[i] || "B") + " · " + fmt(dl, 0) + " מ׳", mid[0], mid[1]]); });
       // room loops: the pair from the manifold, then the spiral
-      if (S.step >= 8) rt.spir.forEach(q => { let lc = null; (q.segs || [q]).forEach(sg => { const E = sg.lead.length ? sg.lead[sg.lead.length - 1] : null; if (sg.lead.length > 1) { line(offsetLine(sg.lead, -gap / 2), COL.return, 1.3, DD); line(offsetLine(sg.lead, gap / 2), COL.supply, 1.3); }
-          if (sg.ret.length) line(E ? sg.ret.concat([E]) : sg.ret, COL.return, 1.3, DD); line((E ? [E] : []).concat(sg.sup, sg.ret.length ? [sg.ret[0]] : (E ? [E] : [])), COL.supply, 1.3); if (!lc) lc = sg.sup.length ? sg.sup[sg.sup.length - 1] : E; });
+      const gFar = Math.max(rt.tp || gap, gap);   // transit pipes run one spacing apart, so they heat the floor they cross
+      if (S.step >= 8) rt.spir.forEach(q => { let lc = null; (q.segs || [q]).forEach((sg, k) => { const E = sg.lead.length ? sg.lead[sg.lead.length - 1] : null, pl = sg.lead.length > 1 ? pairLines(sg.lead, gap, gFar, k === 0 ? (rt.launch || 0) : 0) : [[], []], a = pl[0], b = pl[1];
+          const sEnd = a.length ? [a[a.length - 1]] : (E ? [E] : []), rEnd = b.length ? [b[b.length - 1]] : (E ? [E] : []);
+          line(b, COL.return, 1.3, DD); line(a, COL.supply, 1.3); if (sg.ret.length) line(sg.ret.concat(rEnd), COL.return, 1.3, DD); line(sEnd.concat(sg.sup, sg.ret.length ? [sg.ret[0]] : rEnd), COL.supply, 1.3); if (!lc) lc = sg.sup.length ? sg.sup[sg.sup.length - 1] : E; });
         if (lc) labels.push([(q.tag || "F") + " · " + fmt(q.drawn, 0) + " מ׳", lc[0], lc[1]]); });
       for (const t of labels) tagBox(t[0], t[1], t[2]);
     }
@@ -604,7 +620,8 @@ function panelLoops(p) {
   p.append(el("div", { class: "scroll" }, el("table", { class: "sum" }, el("thead", null, el("tr", null, el("th", { text: "מעגל" }), two ? el("th", { class: "n", text: "סעפת" }) : null, el("th", { text: "מרווח" }), el("th", { class: "n", text: "כמות" }), el("th", { class: "n", text: "אורך, מ׳" }), el("th", { text: "מצב" }))), el("tbody", null, rows))),
     el("div", { class: "note" + (e.viol ? " warn" : "") }, el("strong", { text: "סך הכול " + e.ports + " מעגלים, " + fmt(e.total, 0) + " מ׳ צנרת" }), el("br"), "המעגל הארוך ביותר " + fmt(e.max, 1) + " מ׳, והקצר ביותר " + fmt(e.min, 1) + " מ׳.", el("div", { text: ms.map((m, i) => (two ? "סעפת " + (i + 1) : "הסעפת") + ": " + (e.portsBy[i] || 0) + " מעגלים, באורך " + manLen(f, i) + " ס״מ" + ((e.portsBy[i] || 0) > maxP ? " (מעל המקסימום של " + maxP + ")" : "")).join(" · ") }), el("div", { text: e.loops.some(l => l.kind === "bypass") ? "ראשים חשמליים: " + (e.ports - e.loops.filter(l => l.kind === "bypass").length) + ". מעגלי ה־Bypass פתוחים תמיד, בלי ראש חשמלי." : "אין מעגל Bypass פעיל, ולכן אין סירקולציה קבועה כשכל הראשים החשמליים סגורים." })),
     e.over ? fitNote(f, e) : null,
-    el("p", { text: "צנרת המעבר רצה לאורך הקירות, זוג ליד זוג, והספירלות ממלאות את השטח שנשאר. העמודה ״אורך״ היא חישוב, ומתחת לשם החדר מופיע האורך שנמדד מהשרטוט, לכל מעגל בנפרד. המצב נקבע לפי הארוך מביניהם." }), nextBtn("המשך לסיכום", 9));
+    el("div", { class: "row" }, el("label", { class: "chk" }, el("input", { type: "checkbox", checked: S.set.crossWalls !== false, onchange: ev => { pushUndo(); S.set.crossWalls = ev.target.checked; changed(); } }), "צנרת המעבר רשאית לחצות קיר פנימי כשזה מקצר את הדרך")),
+    el("p", { text: "צנרת המעבר מונחת במרווח של החדר, כך שהיא מחממת את הרצפה שהיא חוצה, והספירלות ממלאות רק את השטח שנשאר. לכן חלל מעבר צריך פחות מעגלים משלו. העמודה ״אורך״ היא חישוב, ומתחת לשם החדר מופיע האורך שנמדד מהשרטוט. המצב נקבע לפי הארוך מביניהם." }), nextBtn("המשך לסיכום", 9));
 }
 function panelSummary(p) {
   p.append(el("h2", { text: "סיכום" }), el("p", { class: "plain", text: "פרויקט: " + (S.name || "") + (S.designer ? " · מתכנן: " + S.designer : "") }));
