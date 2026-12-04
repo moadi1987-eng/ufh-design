@@ -51,7 +51,7 @@ function evalCur() {
    cross, how far each room really is, and whether a drawn loop came out longer than the limit. Then lay them again. */
 function routeNow() {
   const f = curFloor(), ctx = PLAN, cells = EVAL.cells, mansArg = mansOf(f).map((m, i) => ({ c: cells[i], dir: m.dir })), adj = { bump: {}, noMerge: [] }, sig = e => JSON.stringify(e.loops.map(l => [l.rooms || l.run, l.n])); let ev = EVAL;
-  for (let it = 0; it < 4; it++) { let rt; try { rt = routeAll(ctx, f, S.set, ev, mansArg, S.unit); } catch (e) { rt = { byp: {}, tags: {}, spir: [], man: [] }; } ev.route = rt; ev.spir = rt.spir; if (it === 3 || !rt.through) break;
+  for (let it = 0; it < 4; it++) { let rt; try { rt = routeAll(ctx, f, S.set, ev, mansArg, S.unit); } catch (e) { rt = { byp: {}, bypPath: {}, tags: {}, spir: [], man: [] }; } ev.route = rt; ev.spir = rt.spir; if (it === 3 || !rt.through) break;
     const bad = it === 0 ? [] : rt.spir.filter(q => q.drawn > S.set.limit + 0.5); /* the first pass only measures; lengths are judged once the loop count rests on measured routes */ for (const q of bad) { const l = ev.loops[q.loop]; if ((l.rooms || []).length > 1) for (const r of l.rooms) adj.noMerge.push(r); else adj.bump[l.room] = (adj.bump[l.room] || 0) + 1; }
     adj.throughM = rt.through; adj.leadM = rt.leadOf; const ne = evalManifold(ctx, f, S.set, cells, true, adj); if (it > 0 && !bad.length && sig(ne) === sig(ev)) break; if (it === 0 && sig(ne) === sig(ev) && !rt.spir.some(q => q.drawn > S.set.limit + 0.5)) break;
     ne.cells = cells; ne.paths = ne.loops.map(l => l.entry >= 0 ? pathTo(ctx, ne.dist, l.entry) : []); ev = ne; }
@@ -187,18 +187,20 @@ function draw() {
     } else if (rt) {
       const labels = [];
       // Bypass loops: out of their own pair of ports, to the wall, along it, and back the same way
-      EVAL.loops.forEach((l, i) => { if (l.kind !== "bypass") return; const sm = PLAN.runs[l.run] && PLAN.runs[l.run].samples; if (!sm || !l.path) return; const run = l.path.map(k => [sm[k].x, sm[k].y]);
-        const rs = run.length > 2 ? openSimplify(run) : run; if (rs.length < 2) return; const rr = offsetLine(rs, loopSide(l, rs) * gap), lead = rt.byp[i] && rt.byp[i].length > 1 ? rt.byp[i] : null; let sl = [], rl = [];
-        if (lead) { const o1 = offsetLine(lead, gap / 2), o2 = offsetLine(lead, -gap / 2), q1 = o1[o1.length - 1], q2 = o2[o2.length - 1]; if (Math.hypot(q1[0] - rs[0][0], q1[1] - rs[0][1]) <= Math.hypot(q2[0] - rs[0][0], q2[1] - rs[0][1])) { sl = o1; rl = o2; } else { sl = o2; rl = o1; } }
+      EVAL.loops.forEach((l, i) => { if (l.kind !== "bypass") return; const sm = PLAN.runs[l.run] && PLAN.runs[l.run].samples; if (!sm || !l.path) return; const run = ((rt.bypPath && rt.bypPath[i]) || l.path).map(k => [sm[k].x, sm[k].y]);
+        const rs = run.length > 2 ? openSimplify(run) : run; if (rs.length < 2) return; const rr = offsetLine(rs, loopSide(l, rs) * gap), bl = rt.byp[i]; let sl = [], rl = [], leadLen = 0;
+        if (bl && bl.pa && bl.pa.length > 1) { const q1 = bl.pa[bl.pa.length - 1], q2 = bl.pb[bl.pb.length - 1]; if (Math.hypot(q1[0] - rs[0][0], q1[1] - rs[0][1]) <= Math.hypot(q2[0] - rs[0][0], q2[1] - rs[0][1])) { sl = bl.pa; rl = bl.pb; } else { sl = bl.pb; rl = bl.pa; } leadLen = polyLen(bl.lead || []); }
         line(rl.concat(rr), COL.return, 1.5, DD); line(sl.concat(rs), COL.supply, 1.5); const e1 = rs[rs.length - 1], e2 = rr[rr.length - 1]; line([e1, e2], COL.supply, 1.5);
         g.beginPath(); g.arc(X((e1[0] + e2[0]) / 2), Y((e1[1] + e2[1]) / 2), 3.5, 0, 6.3); g.fillStyle = COL.paper; g.fill(); g.lineWidth = 1.5; g.strokeStyle = COL.supply; g.stroke();
-        const dl = 2 * ((lead ? polyLen(lead) : 0) + polyLen(rs)) * unit / 100, mid = rs[(rs.length / 2) | 0]; labels.push([(rt.tags[i] || "B") + " · " + fmt(dl, 0) + " מ׳", mid[0], mid[1]]); });
-      // room loops: the pair from the manifold, then the spiral
-      const gFar = Math.max(rt.tp || gap, gap);   // transit pipes run one spacing apart, so they heat the floor they cross
-      if (S.step >= 8) rt.spir.forEach(q => { let lc = null; (q.segs || [q]).forEach((sg, k) => { const E = sg.lead.length ? sg.lead[sg.lead.length - 1] : null, pl = sg.lead.length > 1 ? pairLines(sg.lead, gap, gFar, k === 0 ? (rt.launch || 0) : 0) : [[], []], a = pl[0], b = pl[1];
-          const sEnd = a.length ? [a[a.length - 1]] : (E ? [E] : []), rEnd = b.length ? [b[b.length - 1]] : (E ? [E] : []);
+        const dl = 2 * (leadLen + polyLen(rs)) * unit / 100, mid = rs[(rs.length / 2) | 0]; labels.push([(rt.tags[i] || "B") + " · " + fmt(dl, 0) + " מ׳", mid[0], mid[1]]); });
+      // room loops: the pair of lanes from the manifold, then the spiral
+      const gFar = Math.max(rt.tp || gap, gap);
+      if (S.step >= 8) rt.spir.forEach(q => { let lc = null; (q.segs || [q]).forEach(sg => { let a = sg.pa || [], b = sg.pb || []; if (!sg.pa && sg.lead && sg.lead.length > 1) { a = offsetLine(sg.lead, gFar / 2); b = offsetLine(sg.lead, -gFar / 2); }
+          if (sg.tail && sg.tail.length > 1) { a = a.concat(offsetLine(sg.tail, gap / 2)); b = b.concat(offsetLine(sg.tail, -gap / 2)); }
+          const E = sg.lead && sg.lead.length ? sg.lead[sg.lead.length - 1] : null, sEnd = a.length ? [a[a.length - 1]] : (E ? [E] : []), rEnd = b.length ? [b[b.length - 1]] : (E ? [E] : []);
           line(b, COL.return, 1.3, DD); line(a, COL.supply, 1.3); if (sg.ret.length) line(sg.ret.concat(rEnd), COL.return, 1.3, DD); line(sEnd.concat(sg.sup, sg.ret.length ? [sg.ret[0]] : rEnd), COL.supply, 1.3); if (!lc) lc = sg.sup.length ? sg.sup[sg.sup.length - 1] : E; });
         if (lc) labels.push([(q.tag || "F") + " · " + fmt(q.drawn, 0) + " מ׳", lc[0], lc[1]]); });
+      if (rt.cross) for (const q of rt.cross) { g.beginPath(); g.arc(X(q[0]), Y(q[1]), 6, 0, 6.3); g.strokeStyle = COL.warn || "#b45309"; g.lineWidth = 2; g.stroke(); }   // self-check: where two loops cross
       for (const t of labels) tagBox(t[0], t[1], t[2]);
     }
     PLAN.runs.forEach((r, i) => { if (r.off) line(r.pts, COL.muted, 2, [5, 5], 0.8); else if (!EVAL) line(r.pts, COL.supply, 2, [6, 5], 0.6); if (S.step === 7) { const p = r.pts[(r.pts.length / 2) | 0]; label(g, "קטע " + (i + 1), X(p[0]), Y(p[1]) - 12, r.off ? COL.muted : COL.supply, true); } });
@@ -628,6 +630,7 @@ function panelLoops(p) {
   p.append(el("div", { class: "scroll" }, el("table", { class: "sum" }, el("thead", null, el("tr", null, el("th", { text: "מעגל" }), two ? el("th", { class: "n", text: "סעפת" }) : null, el("th", { text: "מרווח" }), el("th", { class: "n", text: "כמות" }), el("th", { class: "n", text: "אורך, מ׳" }), el("th", { text: "מצב" }))), el("tbody", null, rows))),
     el("div", { class: "note" + (e.viol ? " warn" : "") }, el("strong", { text: "סך הכול " + e.ports + " מעגלים, " + fmt(e.total, 0) + " מ׳ צנרת" }), el("br"), "המעגל הארוך ביותר " + fmt(e.max, 1) + " מ׳, והקצר ביותר " + fmt(e.min, 1) + " מ׳.", el("div", { text: ms.map((m, i) => (two ? "סעפת " + (i + 1) : "הסעפת") + ": " + (e.portsBy[i] || 0) + " מעגלים, באורך " + manLen(f, i) + " ס״מ" + ((e.portsBy[i] || 0) > maxP ? " (מעל המקסימום של " + maxP + ")" : "")).join(" · ") }), el("div", { text: e.loops.some(l => l.kind === "bypass") ? "ראשים חשמליים: " + (e.ports - e.loops.filter(l => l.kind === "bypass").length) + ". מעגלי ה־Bypass פתוחים תמיד, בלי ראש חשמלי." : "אין מעגל Bypass פעיל, ולכן אין סירקולציה קבועה כשכל הראשים החשמליים סגורים." })),
     e.over ? fitNote(f, e) : null,
+    e.route && e.route.cross ? el("div", { class: "note" + (e.route.cross.length ? " warn" : "") }, e.route.cross.length ? el("strong", { text: "בדיקה עצמית: ב־" + e.route.cross.length + " מקומות צינורות של מעגלים שונים מצטלבים." }) : el("strong", { text: "בדיקה עצמית: אין הצטלבויות בין מעגלים." }), e.route.cross.length ? el("div", { text: "המקומות מסומנים על השרטוט בעיגול כתום. זו מגבלה של השרטוט האוטומטי, ובשטח מסדרים שם את הצנרת ידנית." }) : null) : null,
     el("div", { class: "row" }, el("label", { class: "chk" }, el("input", { type: "checkbox", checked: S.set.crossWalls !== false, onchange: ev => { pushUndo(); S.set.crossWalls = ev.target.checked; changed(); } }), "צנרת המעבר רשאית לחצות קיר פנימי כשזה מקצר את הדרך")),
     el("p", { text: "צנרת המעבר מונחת במרווח של החדר, כך שהיא מחממת את הרצפה שהיא חוצה, והספירלות ממלאות רק את השטח שנשאר. לכן חלל מעבר צריך פחות מעגלים משלו. העמודה ״אורך״ היא חישוב, ומתחת לשם החדר מופיע האורך שנמדד מהשרטוט. המצב נקבע לפי הארוך מביניהם." }), nextBtn("המשך לסיכום", 9));
 }
