@@ -372,6 +372,13 @@ function tap(wx, wy) {
     if (TOP) { const i = TOP.alts.findIndex(t => t.mans.some(mm => Math.hypot(X(mm.x) - X(wx), Y(mm.y) - Y(wy)) < 20)); if (i >= 0) chooseAlt(i); } return; }
   if (S.step !== 4 && S.step !== 5) return;
   const f = curFloor(); if (!f) return;
+  if (tool === "strip" && S.step === 5) {   // a wardrobe: a 60 cm deep strip along the whole wall of the room that was tapped
+    const r = f.rooms.find(q => pointInPoly(wx, wy, q.pts)); if (!r) { flash("מקישים בתוך חדר, קרוב לקיר שלאורכו עומד הארון."); return; }
+    let bi = -1, bd = Infinity; const n = r.pts.length; for (let i = 0; i < n; i++) { const a = r.pts[i], b = r.pts[(i + 1) % n], vx = b[0] - a[0], vy = b[1] - a[1], L2 = vx * vx + vy * vy || 1, t = Math.max(0, Math.min(1, ((wx - a[0]) * vx + (wy - a[1]) * vy) / L2)), d = Math.hypot(wx - a[0] - t * vx, wy - a[1] - t * vy); if (d < bd) { bd = d; bi = i; } }
+    const a = r.pts[bi], b = r.pts[(bi + 1) % n], L = Math.hypot(b[0] - a[0], b[1] - a[1]), dep = 60 / S.unit; if (L < 30 / S.unit) { flash("הקיר הזה קצר מדי לארון. אפשר לסמן במלבן."); return; }
+    let nx = -(b[1] - a[1]) / L, ny = (b[0] - a[0]) / L; if (!pointInPoly((a[0] + b[0]) / 2 + nx * dep / 2, (a[1] + b[1]) / 2 + ny * dep / 2, r.pts)) { nx = -nx; ny = -ny; }
+    pushUndo(); const z = { id: uid(), kind: "ארון", blocked: true, pts: [[a[0], a[1]], [b[0], b[1]], [b[0] + nx * dep, b[1] + ny * dep], [a[0] + nx * dep, a[1] + ny * dep]] }; f.zones.push(z); sel = { id: z.id }; changed(); return;
+  }
   if (tool === "rect") { const p = snap(wx, wy); cursorPt = p; if (!draft.length) { draft = [p]; renderAll(); } else { const a = draft[0]; if (Math.abs(p[0] - a[0]) > 1e-6 && Math.abs(p[1] - a[1]) > 1e-6) addShape([[a[0], a[1]], [p[0], a[1]], [p[0], p[1]], [a[0], p[1]]]); } return; }
   if (tool === "poly") { const p = snap(wx, wy); cursorPt = p; if (draft.length >= 3 && Math.hypot(p[0] - draft[0][0], p[1] - draft[0][1]) < 14 / view.s) { addShape(draft.slice()); return; } draft.push(p); renderHint(); redraw(); return; }
   if (tool === "split") {
@@ -420,7 +427,8 @@ function renderSteps() {
 }
 function renderHint() {
   histButtons(); const h = $("#hint"); clearTimeout(flashTimer); let msg = null; const kids = [];
-  if (tool === "rect") msg = draft.length ? "הקש על הפינה הנגדית." : "הקש על פינה אחת של המלבן.";
+  if (tool === "strip") msg = "הקש בתוך החדר, קרוב לקיר שלאורכו עומד הארון. הרצועה נוצרת בעומק 60 ס״מ, ואפשר לשנות את המידות אחר כך.";
+  else if (tool === "rect") msg = draft.length ? "הקש על הפינה הנגדית." : "הקש על פינה אחת של המלבן.";
   else if (tool === "plan") msg = draft.length ? "הקש על הפינה הנגדית של התוכנית." : "הקש על פינה אחת של התוכנית, קצת מחוץ לקירות.";
   else if (tool === "poly") { msg = draft.length < 3 ? "הקש על פינות הצורה לפי הסדר." : "הקש על הנקודה הראשונה, או לחץ ״סיום״."; if (draft.length >= 3) kids.push(el("button", { class: "btn small primary", onclick: finishPoly }, "סיום")); }
   else if (tool === "split") msg = !(sel && curFloor().rooms.some(r => r.id === sel.id)) ? "הקש על החדר שרוצים לפצל." : splitA ? "הקש על הנקודה השנייה בגבול החדר." : "הקש על נקודה בגבול החדר שממנה יתחיל קו הפיצול.";
@@ -529,7 +537,7 @@ function panelRooms(p) {
 function panelZones(p) {
   const f = curFloor(), u = S.unit;
   p.append(el("h2", { text: "אזורים חסומים" }), el("p", { text: "אזור חסום הוא שטח שלא פורסים בו צנרת: ארונות, מטבח, אמבטיה, מקלחון, אסלה ומדרגות. ריהוט נייד נשאר לא חסום." }),
-    toolRow([["rect", "מלבן"], ["poly", "מצולע"], [null, "הצע מהריהוט", autoZones]]));
+    toolRow([["strip", "ארון לאורך קיר"], ["rect", "מלבן"], ["poly", "מצולע"], [null, "הצע מהריהוט", autoZones]]));
   dimCard(p);
   if (!f.zones.length) p.append(el("div", { class: "note", text: "עדיין אין אזורים. ״הצע מהריהוט״ מוסיף את הפריטים שזוהו בתוכנית, ואת השאר מסמנים במלבן." }));
   else p.append(el("ul", { class: "list" }, f.zones.map(z => el("li", { class: "stack" + (sel && sel.id === z.id ? " sel" : ""), "data-id": z.id }, el("div", { class: "line" },
