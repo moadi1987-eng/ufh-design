@@ -172,7 +172,7 @@ async function createModule(moduleArg={}){var moduleRtn;var Module=moduleArg;var
 </script>
 <script>
 "use strict";
-const WEB = true, APP_VERSION = "0.9.0 (2026-12-04)";
+const WEB = true, APP_VERSION = "0.9.1 (2026-12-04)";
 /* ===== core logic (no DOM) ===== */
 const KB = {};
 "qwertyuiopasdfghjkl;zxcvbnm,.".split("").forEach((c, i) => { KB[c] = "/'קראטוןםפשדגכעיחלךףזסבהנמצתץ"[i]; });
@@ -995,7 +995,9 @@ const ROOM_COLORS = ["#2f7fb8", "#c26a2c", "#3e9a6b", "#8a62b8", "#b8497a", "#6f
 const UNIT_OPTS = [["מ״מ", 0.1], ["ס״מ", 1], ["מטר", 100], ["אינץ׳", 2.54]];
 const fmt = (v, d) => v.toLocaleString("he-IL", { minimumFractionDigits: d, maximumFractionDigits: d });
 
-function fresh() { return { v: 1, source: null, fileName: "", roles: {}, unit: null, unitOk: false, floors: [], cur: 0, step: 0, seq: 1, geoChunks: 0, set: Object.assign({}, DEF_SET), pid: null, name: "" }; }
+function fresh() { return { v: 1, source: null, fileName: "", roles: {}, unit: null, unitOk: false, floors: [], cur: 0, step: 0, seq: 1, geoChunks: 0, set: Object.assign({}, DEF_SET), pid: null, name: "", designer: "" }; }
+function getMe() { try { return localStorage.getItem("ufh_me") || ""; } catch (e) { return ""; } }
+function setMe(v) { try { localStorage.setItem("ufh_me", v); } catch (e) { } }
 let PLAN = null, PLANKEY = "", EVAL = null, EVALKEY = "", TOP = null;
 function plan() {
   const f = curFloor(); if (!f || !S.unit || !GEO) return null;
@@ -1365,12 +1367,13 @@ function panelImport(p) {
   if (GEO) {
     const walls = GEO.layers.filter(l => S.roles[l] === "wall").length, e = entryOf(S.pid);
     p.append(el("label", { class: "dimf", style: "margin-top:12px" }, el("span", { text: "שם הפרויקט", style: "min-width:6.5em" }), el("input", { type: "text", value: S.name, "aria-label": "שם הפרויקט", oninput: ev => { S.name = ev.target.value; if (e) e.name = S.name || "פרויקט"; renderProj(); }, onchange: () => { if (!S.name.trim()) { S.name = "פרויקט"; if (e) e.name = S.name; } saveIndex(); scheduleSave(); renderAll(); } })),
+      el("label", { class: "dimf", style: "margin-top:8px" }, el("span", { text: "מתכנן", style: "min-width:6.5em" }), el("input", { type: "text", value: S.designer || "", placeholder: "שם המתכנן, המהנדס או המשרד", "aria-label": "שם המתכנן", oninput: ev => { S.designer = ev.target.value; if (e) e.designer = S.designer; }, onchange: () => { S.designer = (S.designer || "").trim(); if (e) e.designer = S.designer; if (S.designer) setMe(S.designer); saveIndex(); scheduleSave(); renderAll(); } })),
       el("div", { class: "note" }, el("strong", { text: S.source === "sample" ? "תוכנית הדוגמה: בית בשלוש קומות" : S.fileName }), el("br"), fmt(GEO.prims.length, 0) + " קווים ב־" + GEO.layers.length + " שכבות, מתוכן " + walls + " זוהו כקירות.", GEO.kbMode ? el("div", { text: "שמות החדרים פוענחו מקידוד מקלדת ישן." }) : null),
       nextBtn("המשך לשכבות", 1));
     if (WEB) p.append(el("div", { class: "row" }, el("button", { class: "btn small", onclick: exportProject }, "ייצא את הפרויקט לקובץ גיבוי")));
   }
   if (IDX.list.length) p.append(el("h3", { text: "הפרויקטים שלי" }), el("ul", { class: "list" }, IDX.list.map(e => { const on = e.id === S.pid;
-    return el("li", { class: on ? "sel" : null }, el("span", { class: "name", text: e.name, title: e.name }), on ? el("span", { class: "tag", text: "פתוח" }) : el("button", { class: "btn small", onclick: () => openProject(e.id) }, "פתח"), sureBtn("מחק", "למחוק?", () => deleteProject(e.id))); })));
+    return el("li", { class: on ? "sel" : null }, el("span", { class: "name", title: e.name }, e.name, e.designer ? el("span", { class: "num", text: " · " + e.designer }) : null), on ? el("span", { class: "tag", text: "פתוח" }) : el("button", { class: "btn small", onclick: () => openProject(e.id) }, "פתח"), sureBtn("מחק", "למחוק?", () => deleteProject(e.id))); })));
   p.append(el("p", { text: "הקובץ נקרא בדפדפן שלך ולא נשלח לשום שרת. הקווים שמופיעים בשרטוט הם הקווים המקוריים מהקובץ, במידות המקוריות." }));
   if (WEB) p.append(el("p", { text: "הפרויקטים נשמרים בדפדפן של המכשיר הזה בלבד. כדי לגבות פרויקט או להעביר אותו למכשיר אחר, מייצאים אותו לקובץ וטוענים את הקובץ במכשיר השני." }), el("p", { class: "num", text: "גרסה " + APP_VERSION }));
 }
@@ -1515,7 +1518,7 @@ function panelLoops(p) {
     el("p", { text: "צנרת המעבר רצה לאורך הקירות, זוג ליד זוג, והספירלות ממלאות את השטח שנשאר. העמודה ״אורך״ היא חישוב, ומתחת לשם החדר מופיע האורך שנמדד מהשרטוט, לכל מעגל בנפרד. המצב נקבע לפי הארוך מביניהם." }), nextBtn("המשך לסיכום", 9));
 }
 function panelSummary(p) {
-  p.append(el("h2", { text: "סיכום" }));
+  p.append(el("h2", { text: "סיכום" }), el("p", { class: "plain", text: "פרויקט: " + (S.name || "") + (S.designer ? " · מתכנן: " + S.designer : "") }));
   let gt = 0, gn = 0; const u = S.unit;
   S.floors.forEach(f => {
     p.append(el("h3", { text: f.name }));
@@ -1636,7 +1639,8 @@ const entryOf = pid => IDX.list.find(e => e.id === pid) || null;
 async function saveIndex() { if (!store.ready || store.mode === "none") return; try { await putDoc("index", { v: 1, s: JSON.stringify(IDX) }); } catch (e) { } }
 function registerProject(name) {
   const id = "p" + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36); let nm = name || "פרויקט", k = 2; while (IDX.list.some(e => e.name === nm)) nm = (name || "פרויקט") + " " + (k++);
-  IDX.list.push({ id, name: nm, key: "p_" + id, gk: "g_" + id + "_" }); IDX.cur = id; S.pid = id; S.name = nm; saveIndex();
+  if (!S.designer) S.designer = getMe();
+  IDX.list.push({ id, name: nm, key: "p_" + id, gk: "g_" + id + "_", designer: S.designer || "" }); IDX.cur = id; S.pid = id; S.name = nm; saveIndex();
 }
 function scheduleSave() { if (!GEO) return; dirty = true; if (store.ready && store.mode !== "none") setStatus("שומר…"); clearTimeout(saveTimer); saveTimer = setTimeout(doSave, 1200); }
 async function doSave() {
@@ -1659,7 +1663,7 @@ async function readProject(e) {
 }
 function applyProject(e, p, geo) {
   resetProject(); S = Object.assign(fresh(), p); S.set = Object.assign({}, DEF_SET, p.set || {}); for (const f of S.floors) for (const r of f.rooms) if (typeof r.type === "number") r.type = OLD_TYPES[r.type] || "אחר";
-  S.pid = e.id; S.name = e.name; IDX.cur = e.id; setGeo(geo); renderAll(); fitStep();
+  S.pid = e.id; S.name = e.name; if (S.designer && e.designer !== S.designer) e.designer = S.designer; IDX.cur = e.id; setGeo(geo); renderAll(); fitStep();
 }
 async function openProject(pid) {
   const e = entryOf(pid); if (!e || pid === S.pid) { renderAll(); return; } setStatus("טוען את הפרויקט…"); await flushSave();
