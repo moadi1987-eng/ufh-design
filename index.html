@@ -180,7 +180,7 @@ async function createModule(moduleArg={}){var moduleRtn;var Module=moduleArg;var
 </script>
 <script>
 "use strict";
-const WEB = true, APP_VERSION = "0.16.0 (2026-12-06)";
+const WEB = true, APP_VERSION = "0.16.1 (2026-12-06)";
 /* ===== core logic (no DOM) ===== */
 const KB = {};
 "qwertyuiopasdfghjkl;zxcvbnm,.".split("").forEach((c, i) => { KB[c] = "/'קראטוןםפשדגכעיחלךףזסבהנמצתץ"[i]; });
@@ -728,11 +728,22 @@ function planContext(geo, roles, floor, cm, set) {
   const outdoor = floor.rooms.map(r => OUTDOOR_TYPES.includes(r.type));
   const walk = new Uint8Array(N), pipe = new Uint8Array(N);
   for (let c = 0; c < N; c++) { if (blocked[c] || B[c] === 1) continue; const ri = roomAt[c]; if (ri) { if (!outdoor[ri - 1]) { walk[c] = 1; if (floor.rooms[ri - 1].heated) pipe[c] = 1; } } else if (D2[c] > Rs) walk[c] = 1; }
-  for (let c = 0; c < N; c++) if (passZ[c] && !blocked[c]) walk[c] = 1;   // a wall opening the designer marked: the wall there can be crossed like a doorway
+  // A wall opening the designer marked is a tunnel for pipes: through the wall, and on through whatever stands against the wall on
+  // either side (a wardrobe, a blocked strip), until heated floor is reached. Pipes may pass there and the Bypass goes straight through.
+  const tun = new Uint8Array(N); floor.zones.forEach(z => { if (!z.pass || !z.pts || z.pts.length < 3) return; const b = bboxOf(z.pts.flat());
+    const gx0 = Math.max(0, Math.floor((b[0] - ox) / res)), gx1 = Math.min(W - 1, Math.ceil((b[2] - ox) / res) - 1), gy0 = Math.max(0, Math.floor((b[1] - oy) / res)), gy1 = Math.min(H - 1, Math.ceil((b[3] - oy) / res) - 1); if (gx1 < gx0 || gy1 < gy0) return;
+    const LIM = Math.round(130 / resCm), reach = (x, y, dx, dy) => { for (let s = 1; s <= LIM; s++) { const xx = x + dx * s, yy = y + dy * s; if (xx < 0 || yy < 0 || xx >= W || yy >= H) return -1; if (pipe[yy * W + xx]) return s - 1; } return -1; };
+    const cx = (gx0 + gx1) >> 1, cy = (gy0 + gy1) >> 1, hl = reach(gx0, cy, -1, 0), hr = reach(gx1, cy, 1, 0), vd = reach(cx, gy0, 0, -1), vu = reach(cx, gy1, 0, 1), hOK = hl >= 0 && hr >= 0, vOK = vd >= 0 && vu >= 0;
+    const across = hOK && vOK ? ((gx1 - gx0) <= (gy1 - gy0) ? "h" : "v") : hOK ? "h" : vOK ? "v" : null;   // the direction in which the pipes cross the wall
+    for (let y = gy0; y <= gy1; y++) for (let x = gx0; x <= gx1; x++) tun[y * W + x] = 1;
+    if (across === "h") for (let y = gy0; y <= gy1; y++) { const l = reach(gx0, y, -1, 0), r = reach(gx1, y, 1, 0); if (l < 0 || r < 0) continue; for (let s = 1; s <= l; s++) tun[y * W + gx0 - s] = 1; for (let s = 1; s <= r; s++) tun[y * W + gx1 + s] = 1; }
+    if (across === "v") for (let x = gx0; x <= gx1; x++) { const d = reach(x, gy0, 0, -1), u2 = reach(x, gy1, 0, 1); if (d < 0 || u2 < 0) continue; for (let s = 1; s <= d; s++) tun[(gy0 - s) * W + x] = 1; for (let s = 1; s <= u2; s++) tun[(gy1 + s) * W + x] = 1; } });
+  for (let c = 0; c < N; c++) if (tun[c]) walk[c] = 1;
   const areaPipe = floor.rooms.map(() => 0); for (let c = 0; c < N; c++) if (pipe[c]) areaPipe[roomAt[c] - 1] += cellA;
   // fused heated footprint (closing over interior walls), then the ring at the Bypass offset
   const kc = Math.round(30 / resCm), kb = Math.max(1, Math.round(set.offset / resCm));
-  const Da = dtCheb(pipe, W, H), nd = new Uint8Array(N); for (let c = 0; c < N; c++) nd[c] = Da[c] <= kc ? 0 : 1;
+  const foot = new Uint8Array(N); for (let c = 0; c < N; c++) foot[c] = pipe[c] || tun[c] ? 1 : 0;   // heated floor plus the marked openings: the Bypass follows the edge of this
+  const Da = dtCheb(foot, W, H), nd = new Uint8Array(N); for (let c = 0; c < N; c++) nd[c] = Da[c] <= kc ? 0 : 1;
   const Db = dtCheb(nd, W, H), outU = new Uint8Array(N); for (let c = 0; c < N; c++) outU[c] = Db[c] > kc ? 0 : 1;   // 1 = outside fused footprint
   const Dc = dtCheb(outU, W, H);
   const ring = components(W, H, c => Dc[c] > kb);
