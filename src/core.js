@@ -530,7 +530,7 @@ function mergePolys(a, b, res) {
 const OUTDOOR_TYPES = ["מרפסת", "חניה"];
 const HIDDEN_SCORE = { "מחסן": 1, "חדר שירות": 1, "מזווה": 0.9, "חדר ארונות": 0.8, "מעבר": 0.7, "כניסה": 0.6, "אחר": 0.5 };
 const WET_TYPES = ["חדר רחצה", "שירותים"];
-const DEF_SET = { target: 90, limit: 100, offset: 10, spacing: 15, wLen: 50, wHid: 25, wSrc: 25, anyRoom: false, maxPorts: 12, v: 2 };
+const DEF_SET = { target: 90, limit: 100, offset: 10, spacing: 15, wLen: 50, wHid: 25, wSrc: 25, anyRoom: false, maxPorts: 12, v: 2, pattern: "serp", transit: 10 };
 /* manifold body length in cm for a number of circuits (about 5 cm per circuit plus valves) */
 function manifoldLen(ports) { return Math.ceil((13 + 5.05 * Math.max(2, ports)) / 5) * 5; }
 
@@ -637,7 +637,7 @@ function evalCore(ctx, floor, set, roomLead, sampD, opt) {
       if (len > set.limit) viol++; else if (len > set.target) warn++; transit += 2 * lead; });
   });
   const nByp = loops.length, info = [];
-  floor.rooms.forEach((r, i) => { if (!r.heated || ctx.areaPipe[i] <= 0.05) return; const L = roomLead(i); if (opt.leadM && opt.leadM[i] != null) L.lead = opt.leadM[i]; info.push({ i, sp: (r.sp || set.spacing) / 100, area: Math.max(0, ctx.areaPipe[i] - ctx.band[i] * bandW - (opt.through ? opt.through[i] * 2 * (r.sp || set.spacing) / 100 : 0)), L, minor: MINOR_TYPES.includes(r.type) }); });
+  floor.rooms.forEach((r, i) => { if (!r.heated || ctx.areaPipe[i] <= 0.05) return; const L = roomLead(i); if (opt.leadM && opt.leadM[i] != null) L.lead = opt.leadM[i]; info.push({ i, sp: (r.sp || set.spacing) / 100, area: Math.max(0, ctx.areaPipe[i] - ctx.band[i] * bandW - (opt.through ? opt.through[i] * 2 * (set.transit || set.spacing) / 100 : 0)), L, minor: MINOR_TYPES.includes(r.type) }); });
   const mk = lim => info.map(o => { const field = o.area / o.sp, n = Math.max(1, Math.ceil(field / Math.max(5, lim - 2 * o.L.lead)) + ((opt.bump && opt.bump[o.i]) || 0)); return { rooms: [o.i], field, lead: o.L.lead, n, L: o.L, minor: o.minor, link: 0 }; });
   const glen = g => g.field / g.n + 2 * g.lead + 2 * g.link, ports = gs => nByp + gs.reduce((s, g) => s + g.n, 0), budget = (set.maxPorts || 12) * Math.max(1, opt.manifolds || 1);
   const gap = (a, b) => { let best = Infinity; for (const i of a.rooms) for (const j of b.rooms) { const d = ctx.adj && ctx.adj[i] ? ctx.adj[i].get(j) : null; if (d != null && d < best) best = d; } return best; };
@@ -777,6 +777,29 @@ function spiralInCells(ctx, cells, p, E) {
   if (od.length) { const K = Math.min(sup.used, (ret.used || 0) + 1); if (K < sup.used) sup = spiralFrom(ev.slice(0, K), E || rings[0][0], p2); if ((ret.used || 0) > K) ret = spiralFrom(od.slice(0, K), sup[0], p2, true); }   // both pipes stop at neighbouring lanes, so the turn in the middle is short
   return { sup, ret: ret.slice().reverse(), covered: rr.covered, total: cells.length };
 }
+/* a serpentine (back-and-forth) loop inside a set of cells, as one pipe: it enters at the corner nearest to where the pipes arrive, runs along
+   one edge to the far side, comes back in parallel lanes one spacing apart, and ends beside the point where it entered.
+   Lanes run along the short side of the area, and their number is even, so that the pipe finishes where it began. */
+function serpInCells(ctx, cells, p, E) {
+  const { W, ox, oy, res } = ctx; if (!cells.length) return null; let bx0 = 1e9, by0 = 1e9, bx1 = -1, by1 = -1;
+  for (const c of cells) { const x = c % W, y = (c / W) | 0; if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y; }
+  const w = bx1 - bx0 + 3, h = by1 - by0 + 3, M = new Uint8Array(w * h); for (const c of cells) M[(((c / W) | 0) - by0 + 1) * w + ((c % W) - bx0 + 1)] = 1;
+  const cc = components(w, h, c => M[c] === 1); if (!cc.comps.length) return null; cc.comps.sort((a, b) => b.cnt - a.cnt); let keep = cc.comps[0];
+  if (E && cc.comps.length > 1) { const gx = (E[0] - ox) / res - bx0 + 1, gy = (E[1] - oy) / res - by0 + 1, dmin = {}; for (let c = 0; c < w * h; c++) { const id = cc.lab[c]; if (!id) continue; const d = Math.abs((c % w) + 0.5 - gx) + Math.abs(((c / w) | 0) + 0.5 - gy); if (dmin[id] == null || d < dmin[id]) dmin[id] = d; } for (const q of cc.comps) if (q.cnt >= 0.35 * cc.comps[0].cnt && dmin[q.id] < dmin[keep.id]) keep = q; }
+  let kx0 = w, ky0 = h, kx1 = -1, ky1 = -1; for (let c = 0; c < w * h; c++) if (cc.lab[c] === keep.id) { const x = c % w, y = (c / w) | 0; if (x < kx0) kx0 = x; if (x > kx1) kx1 = x; if (y < ky0) ky0 = y; if (y > ky1) ky1 = y; }
+  const kw = kx1 - kx0 + 1, kh = ky1 - ky0 + 1, vert = kw >= kh, NU = vert ? kw : kh, NV = vert ? kh : kw, inset = 2;
+  const ex = E ? (E[0] - ox) / res - bx0 + 1 - kx0 : 0, ey = E ? (E[1] - oy) / res - by0 + 1 - ky0 : 0, flipU = (vert ? ex : ey) > NU / 2, flipV = (vert ? ey : ex) > NV / 2;
+  const xy = (u, v) => { const uu = flipU ? NU - 1 - u : u, vv = flipV ? NV - 1 - v : v; return vert ? [uu + kx0, vv + ky0] : [vv + kx0, uu + ky0]; }, inn = (u, v) => { if (u < 0 || v < 0 || u >= NU || v >= NV) return false; const q = xy(u, v); return cc.lab[q[1] * w + q[0]] === keep.id; };
+  let us = []; for (let u = inset; u <= NU - 1 - inset; u += p) us.push(u); if (us.length < 2) return null;
+  const pickRuns = list => { const L = []; let ref = null; for (const u of list) { const rs = []; let s = -1; for (let v = 0; v <= NV; v++) { const on = v < NV && inn(u, v); if (on && s < 0) s = v; if (!on && s >= 0) { rs.push([s, v - 1]); s = -1; } }
+      let best = null; for (const r of rs) { const sc = ref ? Math.min(r[1], ref[1]) - Math.max(r[0], ref[0]) : r[1] - r[0]; if (!best || sc > best.sc) best = { r, sc }; } if (!best || best.r[1] - best.r[0] - 2 * inset < 2 * p) { L.push(null); continue; } ref = best.r; L.push({ u, a: best.r[0] + inset, b: best.r[1] - inset }); } return L; };
+  let L = pickRuns(us); let bs = 0, bl = 0, cs = 0; for (let k = 0; k <= L.length; k++) { if (k < L.length && L[k]) continue; if (k - cs > bl) { bl = k - cs; bs = cs; } cs = k + 1; } L = L.slice(bs, bs + bl); if (L.length < 2) return null;
+  if (L.length % 2 === 1) { const spare = p + ((NU - 1 - inset) - us[us.length - 1]), sh = Math.floor(spare / 2); if (L.length >= 3 && bl === us.length && sh > 0) { L = pickRuns(us.slice(0, -1).map(u => u + sh)); if (L.some(q => !q)) L = L.filter(q => q); } if (L.length % 2 === 1) L.pop(); if (L.length < 2) return null; }
+  const n = L.length, pts = [], push = (u, v) => { const q = xy(u, v), wq = [ox + (q[0] + bx0 - 1 + 0.5) * res, oy + (q[1] + by0 - 1 + 0.5) * res], l = pts[pts.length - 1]; if (!l || Math.hypot(wq[0] - l[0], wq[1] - l[1]) > 1e-9) pts.push(wq); };
+  for (let k = 0; k < n; k++) { push(L[k].u, L[k].a); if (k + 1 < n) { if (L[k + 1].a > L[k].a) push(L[k].u, L[k + 1].a); else push(L[k + 1].u, L[k].a); } }   // along the edge to the far lane
+  let up = true; for (let k = n - 1; k >= 0; k--) { const lo = L[k].a + p, hi = L[k].b; if (up) { const t = k > 0 ? Math.min(hi, L[k - 1].b) : hi; push(L[k].u, t); if (k > 0) push(L[k - 1].u, t); } else { const t = k > 0 ? Math.max(lo, L[k - 1].a + p) : lo; push(L[k].u, t); if (k > 0) push(L[k - 1].u, t); } up = !up; }
+  return { pts, covered: keep.cnt, total: cells.length };
+}
 /* corners where the spiral of a set of cells would best start (world coordinates) */
 function startCorners(ctx, cells, p) {
   const rr = ringsOfCells(ctx, cells, p); if (!rr) return []; const ev = rr.rings.filter((v, i) => i % 2 === 0), cs = ringCorners(ev, 2 * p * ctx.res); if (!cs.length) return [];
@@ -833,7 +856,7 @@ function edgePath(ctx, free, from, to) {
    what the lanes leave free. */
 function routeAll(ctx, floor, set, ev, mans, cm) {
   const { W, H, N, walk, ox, oy, res } = ctx, occ = new Uint8Array(N), strips = roomStrips(ctx, floor, set, ev), byp = {}, bypPath = {}, tags = {}, P = k => [ox + ((k % W) + 0.5) * res, oy + (((k / W) | 0) + 0.5) * res];
-  const TP = Math.max(2, Math.round(set.spacing / ctx.resCm)), PPw = 2 * TP * res, DEPTH = 5, NEAR = 1 / 3, dlt = [-1, 1, -W, W];
+  const TP = Math.max(1, Math.round((set.transit || set.spacing) / ctx.resCm)), PPw = 2 * TP * res, DEPTH = 5, NEAR = 1 / TP, dlt = [-1, 1, -W, W], serp = set.pattern !== "spiral";   // TP: cells between neighbouring transit pipes
   const markAt = (wx, wy, r) => { const x = Math.floor((wx - ox) / res), y = Math.floor((wy - oy) / res); for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H && walk[yy * W + xx]) occ[yy * W + xx] = 1; } };
   const markLine = (pts, r) => { for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], b = pts[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]), st = Math.max(1, Math.ceil(L / (res * 0.5))); for (let s = 0; s <= st; s++) markAt(a[0] + (b[0] - a[0]) * s / st, a[1] + (b[1] - a[1]) * s / st, r); } };
   const obst = new Uint8Array(N); for (let c = 0; c < N; c++) obst[c] = walk[c] ? 0 : 1; const Dw = dtCheb(obst, W, H);
@@ -938,7 +961,11 @@ function routeAll(ctx, floor, set, ev, mans, cm) {
   // spirals in the cells that no transit pipe has taken
   const Docc = dtCheb(occ, W, H), spir = [];
   strips.forEach(s => { let drawn = 0, cov = 1; const segs = [];
-    s.segs.forEach((sg, k) => { const free = sg.cells.filter(c => Docc[c] > 2); let lead = (s.leads && s.leads[k]) || [], E = lead.length ? lead[lead.length - 1] : null, tail = []; const sp = spiralInCells(ctx, free, sg.p, E), pipes = s.pipes && s.pipes[k];
+    s.segs.forEach((sg, k) => { const free = sg.cells.filter(c => Docc[c] > 2); let lead = (s.leads && s.leads[k]) || [], E = lead.length ? lead[lead.length - 1] : null, tail = []; const pipes = s.pipes && s.pipes[k], sv = serp ? serpInCells(ctx, free, sg.p, E) : null;
+      if (sv && sv.pts.length > 3) { const a0 = sv.pts[0]; if (E && Math.hypot(a0[0] - E[0], a0[1] - E[1]) > 3 * sg.p * res) { const ep = edgePath(ctx, free, E, a0); if (ep && ep.length > 1) { tail = ep; E = ep[ep.length - 1]; } }
+        drawn += 2 * (polyLen(lead) + polyLen(tail)) + polyLen(sv.pts) + (E ? Math.hypot(E[0] - a0[0], E[1] - a0[1]) + Math.hypot(E[0] - sv.pts[sv.pts.length - 1][0], E[1] - sv.pts[sv.pts.length - 1][1]) : 0);
+        cov = Math.min(cov, sv.covered / Math.max(1, sg.cells.length)); segs.push({ lead, tail, pa: pipes ? pipes[0] : null, pb: pipes ? pipes[1] : null, pat: sv.pts, sup: [], ret: [] }); return; }
+      const sp = spiralInCells(ctx, free, sg.p, E);
       if (sp && E && Math.hypot(sp.sup[0][0] - E[0], sp.sup[0][1] - E[1]) > 3 * sg.p * res) { const ep = edgePath(ctx, free, E, sp.sup[0]); if (ep && ep.length > 1) { tail = ep; E = ep[ep.length - 1]; } }
       drawn += 2 * (polyLen(lead) + polyLen(tail)); if (!sp) { segs.push({ lead, tail, pa: pipes ? pipes[0] : null, pb: pipes ? pipes[1] : null, sup: [], ret: [] }); cov = 0; return; }
       drawn += polyLen(sp.sup) + polyLen(sp.ret) + (sp.ret.length ? Math.hypot(sp.sup[sp.sup.length - 1][0] - sp.ret[0][0], sp.sup[sp.sup.length - 1][1] - sp.ret[0][1]) : 0) + (E ? Math.hypot(E[0] - sp.sup[0][0], E[1] - sp.sup[0][1]) * 2 : 0);
@@ -948,7 +975,7 @@ function routeAll(ctx, floor, set, ev, mans, cm) {
 }
 /* self-check: the places where the centre-lines of two different loops cross each other */
 function findCrossings(ctx, ev, rt) {
-  const lines = []; rt.spir.forEach((q, i) => q.segs.forEach(sg => { for (const pl of [sg.lead, sg.tail, sg.sup, sg.ret]) if (pl && pl.length > 1) lines.push([i, pl]); }));
+  const lines = []; rt.spir.forEach((q, i) => q.segs.forEach(sg => { for (const pl of [sg.lead, sg.tail, sg.sup, sg.ret, sg.pat]) if (pl && pl.length > 1) lines.push([i, pl]); }));
   ev.loops.forEach((l, i) => { if (l.kind !== "bypass") return; const b = rt.byp[i]; if (b && b.lead && b.lead.length > 1) lines.push([-1 - i, b.lead]); const sm = ctx.runs[l.run].samples, run = (rt.bypPath[i] || l.path).map(k => [sm[k].x, sm[k].y]); if (run.length > 1) lines.push([-1 - i, run]); });
   const bb = lines.map(l => bboxOf(l[1].flat())), out = [], tol = 4 * ctx.res;
   for (let a = 0; a < lines.length; a++) for (let b = a + 1; b < lines.length; b++) { if (lines[a][0] === lines[b][0]) continue; const A = bb[a], B = bb[b]; if (A[0] > B[2] || B[0] > A[2] || A[1] > B[3] || B[1] > A[3]) continue; const p = lines[a][1], q = lines[b][1];
