@@ -39,8 +39,13 @@ h1, h2, h3, p { margin: 0; }
 .hist .btn { min-height: 36px; padding: 4px 10px; font-size: 13px; }
 #status { position: absolute; inset-inline-start: 10px; bottom: 50px; max-width: 70%; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 
-.steps { display: flex; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; flex: none; scrollbar-width: none; }
-.steps::-webkit-scrollbar { display: none; }
+.steps { border-bottom: 1px solid var(--line); flex: none; }
+.srow { display: flex; gap: 2px; padding: 6px 8px; overflow-x: auto; scrollbar-width: none; }
+.srow::-webkit-scrollbar { display: none; }
+.srow.sub { padding: 0 8px 6px; gap: 4px; }
+.srow.sub .step { font-size: 12px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; }
+.srow.sub .step[aria-current="true"] { color: var(--ink); background: var(--surface-2); font-weight: 600; border-color: var(--muted); }
+.srow.sub .step.done { color: var(--ink); }
 .step { display: flex; align-items: center; gap: 6px; flex: none; padding: 6px 10px; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; font-size: 13px; }
 .step .n { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 1px solid currentColor; font-size: 11px; font-variant-numeric: tabular-nums; }
 .step[aria-current="step"] { color: var(--ink); background: var(--surface-2); font-weight: 600; }
@@ -126,3 +131,6 @@ table.sum td .num { color: var(--muted); font-size: 12px; font-weight: 400; }
 .dimf input[type="range"] { accent-color: var(--return); min-height: 30px; padding: 0; border: 0; background: none; }
 #projSel { font-weight: 500; }
 @media (max-width: 640px) { .hasproj .bar h1 { display: none; } .bar select { max-width: 46vw; } }
+
+/* printing: the plan and the tables, without the controls */
+@media print { header, .steps, .tools, .hint, .zoom, .hist, .next, .btn, .row, .dimgrid, .empty { display: none !important; } html, body, main { display: block !important; height: auto !important; overflow: visible !important; } .stage { height: 60vh; break-after: page; } .panel { width: auto !important; max-width: none !important; overflow: visible !important; height: auto !important; border: 0 !important; } .scroll { overflow: visible !important; } }
