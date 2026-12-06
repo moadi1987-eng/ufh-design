@@ -46,7 +46,7 @@ function manRect(f, i) { const m = mansOf(f)[i], L = manLen(f, i) / S.unit, D = 
 function wallDir(p) { const inf = v => v == null ? Infinity : v, mh = Math.min(inf(rayHit(p[0], p[1], -1, 0)), inf(rayHit(p[0], p[1], 1, 0))), mv = Math.min(inf(rayHit(p[0], p[1], 0, -1)), inf(rayHit(p[0], p[1], 0, 1))); return mh < mv ? "v" : "h"; }
 function evalCur() {
   const f = curFloor(), ctx = plan(); if (!ctx || !mansOf(f).length) { EVAL = null; EVALKEY = ""; return null; }
-  const key = PLANKEY + JSON.stringify([f.mans.map(m => m.p), f.rooms.map(r => [r.sp || 0, r.nfix || 0, r.solo ? 1 : 0]), S.set.target, S.set.limit, S.set.spacing, S.set.maxPorts, S.set.crossWalls, S.set.pattern, S.set.transit, S.set.edge]);
+  const key = PLANKEY + JSON.stringify([f.mans.map(m => m.p), f.rooms.map(r => [r.sp || 0, r.nfix || 0, r.solo ? 1 : 0]), S.set.target, S.set.limit, S.set.spacing, S.set.maxPorts, S.set.crossWalls, S.set.pattern, S.set.transit, S.set.edge, S.set.lanes]);
   if (key !== EVALKEY) { const cells = f.mans.map(m => ctx.nearWalk(ctx.cellOf(m.p[0], m.p[1]))); EVAL = cells.some(c => c >= 0) ? evalManifold(ctx, f, S.set, cells, true) : null; if (EVAL) EVAL.cells = cells; if (EVAL) EVAL.paths = EVAL.loops.map(l => l.entry >= 0 ? pathTo(ctx, EVAL.dist, l.entry) : []); EVALKEY = key; }
   return EVAL;
 }
@@ -194,7 +194,8 @@ function draw() {
       EVAL.loops.forEach((l, i) => { const c = EVAL.cen[i]; if (!c || c.length < 2) return; const byp = l.kind === "bypass", sup = byp ? c : offsetLine(c, gap / 2), ret = byp ? offsetLine(c, EVAL.side[i] * gap) : offsetLine(c, -gap / 2); if (ret.length < 2) return;
         line(ret, COL.return, 1.4, DD, 0.8); line(sup, COL.supply, 1.4, null, 0.8); const e1 = sup[sup.length - 1], e2 = ret[ret.length - 1]; line([e1, e2], COL.supply, 1.4, null, 0.8); });
     } else if (rt) {
-      const labels = [], RB = 8 / unit, d2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+      const labels = [], RB = 8 / unit, RL = 4 / unit, d2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+      const elbow = (A, Ap, B) => { if (!A || !B || Math.abs(A[0] - B[0]) < 1e-6 || Math.abs(A[1] - B[1]) < 1e-6) return []; const hz = Ap ? Math.abs(A[0] - Ap[0]) >= Math.abs(A[1] - Ap[1]) : true; return [hz ? [B[0], A[1]] : [A[0], B[1]]]; };   // from the end of a lane to a point, by a square corner
       // Bypass loops: out of their own pair of ports, to the wall, along it, and back the same way
       EVAL.loops.forEach((l, i) => { if (l.kind !== "bypass") return; const sm = PLAN.runs[l.run] && PLAN.runs[l.run].samples; if (!sm || !l.path) return; const run = ((rt.bypPath && rt.bypPath[i]) || l.path).map(k => [sm[k].x, sm[k].y]);
         const rs = run.length > 2 ? openSimplify(run) : run; if (rs.length < 2) return; const rr = offsetLine(rs, loopSide(l, rs) * gap), bl = rt.byp[i]; let sl = [], rl = [], leadLen = 0;
@@ -206,8 +207,10 @@ function draw() {
           if (sg.tail && sg.tail.length > 1) { a = a.concat(offsetLine(sg.tail, gap / 2)); b = b.concat(offsetLine(sg.tail, -gap / 2)); }
           const E = sg.lead && sg.lead.length ? sg.lead[sg.lead.length - 1] : null;
           if (sg.pat && sg.pat.length > 1) { const p0 = sg.pat[0], p1 = sg.pat[sg.pat.length - 1]; let s1 = a, s2 = b; if (a.length && b.length && d2(a[a.length - 1], p0) + d2(b[b.length - 1], p1) > d2(b[b.length - 1], p0) + d2(a[a.length - 1], p1)) { s1 = b; s2 = a; }
-            rline(s1.concat(sg.pat, s2.slice().reverse()), col, 1.5, sp / 2); if (!lc) lc = sg.pat[(sg.pat.length / 2) | 0]; }
-          else { const sEnd = a.length ? [a[a.length - 1]] : (E ? [E] : []), rEnd = b.length ? [b[b.length - 1]] : (E ? [E] : []); rline(b, col, 1.4, RB); rline(a, col, 1.4, RB); if (sg.ret.length) rline(sg.ret.concat(rEnd), col, 1.4, sp / 2, DD); rline(sEnd.concat(sg.sup, sg.ret.length ? [sg.ret[0]] : rEnd), col, 1.4, sp / 2); if (!lc) lc = sg.sup.length ? sg.sup[sg.sup.length - 1] : E; } });
+            const e1 = s1.length ? elbow(s1[s1.length - 1], s1[s1.length - 2], p0) : [], e2 = s2.length ? elbow(s2[s2.length - 1], s2[s2.length - 2], p1) : [];
+            rline(squareUp(s1.concat(e1, sg.pat, e2, s2.slice().reverse())), col, 1.5, Math.min(sp / 2, RB)); if (!lc) lc = sg.pat[(sg.pat.length / 2) | 0]; }
+          else { const sEnd = a.length ? [a[a.length - 1]] : (E ? [E] : []), rEnd = b.length ? [b[b.length - 1]] : (E ? [E] : []); const es = sg.sup.length && a.length ? elbow(a[a.length - 1], a[a.length - 2], sg.sup[0]) : [], er = sg.ret.length && b.length ? elbow(b[b.length - 1], b[b.length - 2], sg.ret[sg.ret.length - 1]) : [];
+            rline(b, col, 1.4, RL); rline(a, col, 1.4, RL); if (sg.ret.length) rline(squareUp(sg.ret.concat(er, rEnd)), col, 1.4, Math.min(sp / 2, RB), DD); rline(squareUp(sEnd.concat(es, sg.sup, sg.ret.length ? [sg.ret[0]] : rEnd)), col, 1.4, Math.min(sp / 2, RB)); if (!lc) lc = sg.sup.length ? sg.sup[sg.sup.length - 1] : E; } });
         if (lc) labels.push([(q.tag || "F") + " · " + fmt(q.drawn, 0) + " מ׳", lc[0], lc[1], col]); });
       if (rt.cross) for (const q of rt.cross) { g.beginPath(); g.arc(X(q[0]), Y(q[1]), 6, 0, 6.3); g.strokeStyle = COL.warn || "#b45309"; g.lineWidth = 2; g.stroke(); }   // self-check: where two loops cross
       for (const t of labels) tagBox(t[0], t[1], t[2], t[3]);
@@ -649,7 +652,7 @@ function panelLoops(p) {
     el("div", { class: "dimgrid" }, el("label", { class: "dimf" }, el("span", { text: "פריסה בחדר" }), el("select", { "aria-label": "צורת הפריסה של המעגל בחדר", onchange: ev => { pushUndo(); S.set.pattern = ev.target.value; changed(); } }, [["serp", "זיגזג"], ["spiral", "ספירלה"]].map(o => el("option", { value: o[0], text: o[1], selected: (S.set.pattern || "serp") === o[0] ? "" : null })))),
       el("label", { class: "dimf" }, el("span", { text: "מרווח מעבר, ס״מ" }), el("select", { "aria-label": "המרווח בין צינורות המעבר בסנטימטרים", onchange: ev => { pushUndo(); S.set.transit = +ev.target.value; changed(); } }, [5, 10, 15].map(v => el("option", { value: String(v), text: String(v), selected: (S.set.transit || 10) === v ? "" : null }))))),
     el("div", { class: "row" }, el("label", { class: "chk" }, el("input", { type: "checkbox", checked: S.set.crossWalls === true, onchange: ev => { pushUndo(); S.set.crossWalls = ev.target.checked; changed(); } }), "לאפשר מעבר דרך כל קיר פנימי, גם בלי סימון של פריצה")),
-    el("p", { text: "כל מעגל מצויר בצבע משלו, עם רדיוס הכיפוף בכל פנייה. צנרת המעבר רצה כצרור מהסעפת ועוברת מחדר לחדר רק דרך פתחים ופריצות שסומנו. הפריסה בחדר ממלאת את השטח שנשאר." }), nextBtn("המשך לבדיקת אורכים", 11));
+    el("p", { text: "כל הצינורות רצים בקווים ישרים עם פניות בזווית ישרה, כמו על לוחות הפינים, ורדיוס הכיפוף מצויר בכל פנייה. צנרת המעבר עוברת מחדר לחדר רק דרך פתחים ופריצות שסומנו, והפריסה בחדר ממלאת את השטח שנשאר." }), nextBtn("המשך לבדיקת אורכים", 11));
 }
 /* stage 5: every loop against the longest length allowed; a loop that is too long is split in one press */
 function panelLengths(p) {
@@ -695,6 +698,8 @@ function panelSystem(p) {
       el("label", { class: "dimf" }, el("span", { text: "מרווח מעבר, ס״מ" }), el("select", { "aria-label": "המרווח בין צינורות המעבר בסנטימטרים", onchange: e => { pushUndo(); S.set.transit = +e.target.value; changed(); } }, [5, 10, 15].map(v => el("option", { value: String(v), text: String(v), selected: (S.set.transit || 10) === v ? "" : null })))),
       el("label", { class: "dimf" }, el("span", { text: "מרחק מהקיר, ס״מ" }), el("select", { "aria-label": "המרחק בין הקירות לפריסה בסנטימטרים", onchange: e => { pushUndo(); S.set.edge = +e.target.value; changed(); } }, [5, 10, 15, 20].map(v => el("option", { value: String(v), text: String(v), selected: (S.set.edge || 10) === v ? "" : null })))),
       el("label", { class: "dimf" }, el("span", { text: "צורת הפריסה" }), el("select", { "aria-label": "צורת הפריסה של המעגל בחדר", onchange: e => { pushUndo(); S.set.pattern = e.target.value; changed(); } }, [["serp", "זיגזג"], ["spiral", "ספירלה"]].map(o => el("option", { value: o[0], text: o[1], selected: (S.set.pattern || "serp") === o[0] ? "" : null }))))),
+    el("div", { class: "dimgrid" }, el("label", { class: "dimf", style: "grid-column:1/-1" }, el("span", { text: "סידור צנרת המעבר" }), el("select", { "aria-label": "איך מסדרים את צנרת המעבר", onchange: e => { pushUndo(); S.set.lanes = e.target.value; changed(); } }, [["wall", "לאורך הקירות, מה־Bypass פנימה"], ["mid", "כצרור באמצע החלל"]].map(o => el("option", { value: o[0], text: o[1], selected: (S.set.lanes || "wall") === o[0] ? "" : null }))))),
+    el("p", { text: "לאורך הקירות: ה־Bypass רץ 10 ס״מ מהקיר החיצוני, המעגל שהולך הכי רחוק מונח לידו במרווח המעבר, והמעגל הבא לידו, וכן הלאה. ליד הסעפת הצינורות יוצאים במרחק 5 ס״מ זה מזה." }),
     el("h3", { text: "מים וסעפת" }), el("div", { class: "dimgrid" }, numF("הזנה, °C", "tf", 25, 55, 1, "טמפרטורת ההזנה במעלות"), numF("חזרה, °C", "tr", 20, 50, 1, "טמפרטורת החזרה במעלות"), numF("יציאות בסעפת", "maxPorts", 2, 16, 1, "מספר היציאות המרבי בסעפת"),
       el("label", { class: "dimf" }, el("span", { text: "גלילים, מ׳" }), el("input", { type: "text", value: S.set.rolls || "", "aria-label": "אורכי הגלילים שאפשר לקנות, במטרים, מופרדים בפסיקים", onchange: e => { pushUndo(); S.set.rolls = e.target.value; changed(); } }))),
     S.set.tr >= S.set.tf ? el("div", { class: "note warn", text: "טמפרטורת החזרה צריכה להיות נמוכה מטמפרטורת ההזנה." }) : null,
@@ -912,7 +917,7 @@ async function readProject(e) {
   if (!geo) throw new Error("nogeo"); return { p, geo };
 }
 function applyProject(e, p, geo) {
-  resetProject(); S = Object.assign(fresh(), p); S.set = Object.assign({}, DEF_SET, p.set || {}); if (!(p.set && p.set.v >= 2)) { if (S.set.target === 80) S.set.target = 90; S.set.v = 2; } if (!p.stv) { S.step = ({ 5: 7, 6: 8, 7: 9, 8: 10, 9: 13 })[S.step] || S.step; } S.stv = 2; for (const f of S.floors) for (const r of f.rooms) if (typeof r.type === "number") r.type = OLD_TYPES[r.type] || "אחר";
+  resetProject(); S = Object.assign(fresh(), p); S.set = Object.assign({}, DEF_SET, p.set || {}); if (!(p.set && p.set.v >= 2)) { if (S.set.target === 80) S.set.target = 90; S.set.v = 2; } if (!(p.set && p.set.v >= 4)) { S.set.transit = 15; S.set.v = 4; }   // loops lie beside each other one spacing apart, starting from the Bypass if (!p.stv) { S.step = ({ 5: 7, 6: 8, 7: 9, 8: 10, 9: 13 })[S.step] || S.step; } S.stv = 2; for (const f of S.floors) for (const r of f.rooms) if (typeof r.type === "number") r.type = OLD_TYPES[r.type] || "אחר";
   S.pid = e.id; S.name = e.name; if (S.designer && e.designer !== S.designer) e.designer = S.designer; IDX.cur = e.id; setGeo(geo); renderAll(); fitStep();
 }
 async function openProject(pid) {

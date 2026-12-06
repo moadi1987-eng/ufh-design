@@ -530,7 +530,7 @@ function mergePolys(a, b, res) {
 const OUTDOOR_TYPES = ["מרפסת", "חניה"];
 const HIDDEN_SCORE = { "מחסן": 1, "חדר שירות": 1, "מזווה": 0.9, "חדר ארונות": 0.8, "מעבר": 0.7, "כניסה": 0.6, "אחר": 0.5 };
 const WET_TYPES = ["חדר רחצה", "שירותים"];
-const DEF_SET = { target: 90, limit: 100, offset: 10, spacing: 15, wLen: 50, wHid: 25, wSrc: 25, anyRoom: false, maxPorts: 12, v: 2, pattern: "serp", transit: 10, crossWalls: false, edge: 10, bend: 8, pipe: 16, tf: 35, tr: 30, q: 60, tin: 21, tout: 5, rolls: "100, 200, 240" };
+const DEF_SET = { target: 90, limit: 100, offset: 10, spacing: 15, wLen: 50, wHid: 25, wSrc: 25, anyRoom: false, maxPorts: 12, v: 4, pattern: "serp", transit: 15, lanes: "wall", crossWalls: false, edge: 10, bend: 8, pipe: 16, tf: 35, tr: 30, q: 60, tin: 21, tout: 5, rolls: "100, 200, 240" };
 /* manifold body length in cm for a number of circuits (about 5 cm per circuit plus valves) */
 function manifoldLen(ports) { return Math.ceil((13 + 5.05 * Math.max(2, ports)) / 5) * 5; }
 
@@ -831,7 +831,7 @@ function routePath(ctx, starts, isTarget, stepCost) {
 }
 /* all cheapest paths from one start, with a price on turns: returns the cost and the predecessor of every (cell, heading) state */
 function routeTree(ctx, starts, stepCost) {   // starts: [cell, heading, cost to begin with]
-  const { W, N } = ctx, R = 1024, dist = new Int32Array(N * 4).fill(-1), prev = new Int32Array(N * 4).fill(-1), done = new Uint8Array(N * 4), buckets = [], TURN = 40, dlt = [-1, 1, -W, W];
+  const { W, N } = ctx, R = 1024, dist = new Int32Array(N * 4).fill(-1), prev = new Int32Array(N * 4).fill(-1), done = new Uint8Array(N * 4), buckets = [], TURN = 100, dlt = [-1, 1, -W, W];   // a turn costs as much as two metres of pipe: routes run straight past small steps in a wall
   for (let i = 0; i < R; i++) buckets.push([]); let count = 0, cur = 0; for (const s of starts) { const k = s[0] * 4 + s[1]; dist[k] = s[2] || 0; buckets[dist[k] % R].push(k); count++; }
   while (count > 0) { const bk = buckets[cur % R]; if (!bk.length) { cur++; continue; } const s = bk.pop(); count--; if (done[s] || dist[s] !== cur) continue; done[s] = 1; const c = (s / 4) | 0, d = s & 3, x = c % W;
     for (let nd = 0; nd < 4; nd++) { if ((nd ^ 1) === d) continue; if ((nd === 0 && x === 0) || (nd === 1 && x === W - 1)) continue; const n = c + dlt[nd]; if (n < 0 || n >= N) continue; const sc = stepCost[n]; if (!sc) continue;
@@ -852,6 +852,25 @@ function offsetPath(P, D) {
     out.push(q); oc.push(corner[i]); }
   return out;
 }
+/* a line parallel to a path of straight stretches, with its own signed distance on every stretch (left of travel is positive).
+   Each corner of the result is where the two shifted stretches meet, so straight stays straight and corners stay square.
+   A stretch that would run backwards (an inside corner tighter than the distance) is dropped. */
+function offsetStretches(V, O) {
+  const n = V.length; if (n < 2) return V.map(q => [q[0], q[1]]); const dir = [], nr = []; for (let k = 0; k < n - 1; k++) { const dx = V[k + 1][0] - V[k][0], dy = V[k + 1][1] - V[k][1], L = Math.hypot(dx, dy) || 1; dir.push([dx / L, dy / L]); nr.push([-dy / L, dx / L]); }
+  const line = k => ({ p: [V[k][0] + nr[k][0] * O[k], V[k][1] + nr[k][1] * O[k]], d: dir[k] }), meet = (A, B) => { const cr = A.d[0] * B.d[1] - A.d[1] * B.d[0]; if (Math.abs(cr) < 1e-9) return null; const t = ((B.p[0] - A.p[0]) * B.d[1] - (B.p[1] - A.p[1]) * B.d[0]) / cr; return [A.p[0] + A.d[0] * t, A.p[1] + A.d[1] * t]; };
+  let segs = []; for (let k = 0; k < n - 1; k++) segs.push(line(k));
+  for (let guard = 0; guard < 2 * n; guard++) {   // drop stretches that come out reversed
+    const pts = [segs[0].p]; for (let k = 1; k < segs.length; k++) pts.push(meet(segs[k - 1], segs[k]) || [segs[k].p[0], segs[k].p[1]]); const L = segs[segs.length - 1], e = V[n - 1], ne = nr[n - 2]; pts.push([e[0] + ne[0] * O[n - 2], e[1] + ne[1] * O[n - 2]]);
+    let bad = -1; for (let k = 1; k < segs.length - 1 && bad < 0; k++) { const a = pts[k], b = pts[k + 1]; if ((b[0] - a[0]) * segs[k].d[0] + (b[1] - a[1]) * segs[k].d[1] < -1e-9 && meet(segs[k - 1], segs[k + 1])) bad = k; }
+    if (bad < 0) return pts; segs.splice(bad, 1); }
+  const pts = [segs[0].p]; for (let k = 1; k < segs.length; k++) pts.push(meet(segs[k - 1], segs[k]) || [segs[k].p[0], segs[k].p[1]]); const e = V[n - 1], ne = nr[n - 2]; pts.push([e[0] + ne[0] * O[n - 2], e[1] + ne[1] * O[n - 2]]); return pts;
+}
+/* no slanted pieces: a piece that runs at an angle becomes two straight pieces with a square corner (it goes on in the direction it had, then turns) */
+function squareUp(pl) {
+  if (!pl || pl.length < 2) return pl || []; const out = [pl[0]], eps = 1e-6;
+  for (let i = 1; i < pl.length; i++) { const a = out[out.length - 1], b = pl[i], dx = Math.abs(b[0] - a[0]), dy = Math.abs(b[1] - a[1]); if (dx > eps && dy > eps) { const p = out.length > 1 ? out[out.length - 2] : null, hz = p ? Math.abs(a[0] - p[0]) >= Math.abs(a[1] - p[1]) : dx >= dy; out.push(hz ? [b[0], a[1]] : [a[0], b[1]]); } out.push(b); }
+  return out;
+}
 /* a path that stays in the 10 cm margin between the edge of a loop's area and its outermost lane */
 function edgePath(ctx, free, from, to) {
   const { W, H, N, ox, oy, res } = ctx, inR = new Uint8Array(N), out = new Uint8Array(N).fill(1); for (const c of free) { inR[c] = 1; out[c] = 0; } const D = dtCheb(out, W, H), band = c => inR[c] && D[c] <= 2;
@@ -869,7 +888,7 @@ function edgePath(ctx, free, from, to) {
 function routeAll(ctx, floor, set, ev, mans, cm) {
   ctx.edgeC = Math.max(1, Math.round((set.edge || 10) / ctx.resCm));
   const { W, H, N, walk, ox, oy, res } = ctx, occ = new Uint8Array(N), strips = roomStrips(ctx, floor, set, ev), byp = {}, bypPath = {}, tags = {}, P = k => [ox + ((k % W) + 0.5) * res, oy + (((k / W) | 0) + 0.5) * res];
-  const TP = Math.max(1, Math.round((set.transit || set.spacing) / ctx.resCm)), PPw = 2 * TP * res, DEPTH = 5, NEAR = 1 / TP, dlt = [-1, 1, -W, W], serp = set.pattern !== "spiral";   // TP: cells between neighbouring transit pipes
+  const TP = Math.max(1, Math.round((set.transit || set.spacing) / ctx.resCm)), PPw = 2 * TP * res, NEAR = 1 / TP, dlt = [-1, 1, -W, W], serp = set.pattern !== "spiral";   // TP: cells between neighbouring transit pipes
   const markAt = (wx, wy, r) => { const x = Math.floor((wx - ox) / res), y = Math.floor((wy - oy) / res); for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H && walk[yy * W + xx]) occ[yy * W + xx] = 1; } };
   const markLine = (pts, r) => { for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], b = pts[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]), st = Math.max(1, Math.ceil(L / (res * 0.5))); for (let s = 0; s <= st; s++) markAt(a[0] + (b[0] - a[0]) * s / st, a[1] + (b[1] - a[1]) * s / st, r); } };
   const obst = new Uint8Array(N); for (let c = 0; c < N; c++) obst[c] = walk[c] ? 0 : 1; const Dw = dtCheb(obst, W, H);
@@ -880,6 +899,7 @@ function routeAll(ctx, floor, set, ev, mans, cm) {
   const obB = new Uint8Array(N); for (let c = 0; c < N; c++) obB[c] = (!walk[c] || occ[c]) ? 1 : 0; const Dwb = dtCheb(obB, W, H);   // distance to a wall or to the Bypass line beside it
   mans.forEach((mm, mi) => { const c0 = mm.c; if (c0 == null || c0 < 0) { manInfo.push(null); return; } const x = c0 % W, y = (c0 / W) | 0, horiz = mm.dir !== "v";
     const probe = s => { let n = 0; for (let k = 1; k <= 8; k++) { const xx = horiz ? x : x + s * k, yy = horiz ? y + s * k : y; if (xx < 0 || yy < 0 || xx >= W || yy >= H) break; if (walk[yy * W + xx]) n++; } return n; }, out = probe(1) >= probe(-1) ? 1 : -1;
+    const DEPTH = 5;
     const sd = horiz ? (out > 0 ? 3 : 2) : (out > 0 ? 1 : 0), launch = [c0]; for (let j = 1; j <= DEPTH; j++) { const k = c0 + dlt[sd] * j; if (k < 0 || k >= N || !walk[k]) break; launch.push(k); } const s0 = launch[launch.length - 1];
     const mine = items.filter(it => it.m === mi || mans[it.m] == null || mans[it.m].c < 0); if (!mine.length) { manInfo.push(null); return; } for (const it of mine) it.m = mi;
     // the Bypass does not run across the front of its own manifold: the other loops leave through that gap
@@ -890,7 +910,9 @@ function routeAll(ctx, floor, set, ev, mans, cm) {
     const back = [c0]; let b0 = -1; if (set.crossWalls === true) { let seenWall = false; for (let j = 1; j <= 14; j++) { const k = c0 - dlt[sd] * j; if (k < 0 || k >= N) break; back.push(k); if (!walk[k]) { if (ctx.blocked[k]) break; seenWall = true; continue; } if (seenWall) { b0 = k; break; } back.length = 1; break; } }
     // the routes form a tree that grows loop by loop, farthest first: a new route follows the tree for as long as it can (that is cheap),
     // then leaves it squarely (running beside the tree is dear). So loops share one trunk and branch off like the teeth of a comb.
-    const base = wc => { const cost = new Uint16Array(N); for (let c = 0; c < N; c++) cost[c] = walk[c] ? 10 + Math.max(0, 6 - Dw[c]) * 6 : (ctx.blocked[c] ? 0 : wc); return cost; };
+    const HUG = Math.max(2, Math.round(TP / 2) + 2);   // cells between a wall (or the Bypass beside it) and the first pair of transit pipes
+    const along = set.lanes !== "mid";   // true: the designer's way, loops stacked inward from the Bypass along the walls; false: bundles down the middle of the space
+    const base = wc => { const cost = new Uint16Array(N); for (let c = 0; c < N; c++) { const d = Dwb[c]; cost[c] = walk[c] ? 10 + (along ? (d < HUG ? (HUG - d) * 10 : Math.round(Math.min(d - HUG, 6) * 1.5)) : Math.max(0, 6 - Dw[c]) * 6) : (ctx.blocked[c] ? 0 : wc); } return cost; };
     const b90 = base(set.crossWalls === true ? 90 : 0), b250 = base(250), onT = new Uint8Array(N), notT = new Uint8Array(N).fill(1), cost = new Uint16Array(N), BAND = 10; let Dt = null;
     const starts = [[s0, sd, 0]]; if (b0 >= 0) starts.push([b0, sd ^ 1, 60]);
     const far = it => { let b = 0; for (const c of it.targets) if (c >= 0) { const d = Math.abs((c % W) - x) + Math.abs(((c / W) | 0) - y); if (d > b) b = d; break; } return b; };
@@ -931,7 +953,30 @@ function routeAll(ctx, floor, set, ev, mans, cm) {
     for (const it of mine) { it.lz = mine.indexOf(it) + 1; it.col = colOf(it, portOf(it)); if (it.col.some(q => q < 0 || (!it.back && !walk[q]))) it.col = (it.back ? back : launch).slice(); }
     { const span = Math.round((n - 1) / 2 * LANE) + 1; for (const line of [launch, back]) { if (line === back && b0 < 0) continue; for (const k of line) for (let s = -span; s <= span; s++) { const q = k + lat * s; if (q >= 0 && q < N && !launchOf[q]) launchOf[q] = -1; } } for (const it of mine) for (const q of it.col) launchOf[q] = it.lz; }
     const order = mine.slice().sort((p, q) => (p.back ? 1 : 0) - (q.back ? 1 : 0) || p.rank - q.rank);
+    if (set.laneMode !== "grid") {   // as on the pin panels: only straight runs and square corners
+      // The designer's way of laying loops: the Bypass runs along the outside walls; the loop that goes farthest lies next to it, one
+      // spacing in; the next loop lies next to that one, and so on. So on every stretch the bundle is stacked inward from the wall it
+      // runs along, and a loop keeps its place until it turns off into its room. At the manifold the pipes leave 5 cm apart.
+      const PORT = 2 * res, side = (q, nx, ny) => { for (let s = 1; s <= HUG + 3; s++) { const x = (q % W) + nx * s, y = ((q / W) | 0) + ny * s; if (x < 0 || y < 0 || x >= W || y >= H) return s; const k = y * W + x; if (!walk[k] || occ[k]) return s; } return 0; };
+      for (const it of order) { const cl0 = it.cells, ci = [0]; for (let j = 1; j < cl0.length - 1; j++) if ((cl0[j] - cl0[j - 1]) !== (cl0[j + 1] - cl0[j])) ci.push(j); if (cl0.length > 1) ci.push(cl0.length - 1);
+        const m = it.back ? nB : nF, r = it.back ? it.rank - nF : it.rank; it.ci = ci; it.V0 = ci.map(j => P(cl0[j])); it.O0 = []; it.G0 = [];
+        for (let k = 0; k < ci.length - 1; k++) { if (!k) { it.O0.push(((m - 1) / 2 - r) * PORT); it.G0.push(res); continue; }
+          const q0 = cl0[ci[k]], q = cl0[Math.min(cl0.length - 1, ci[k] + 1)], st = q - q0, ux = st === 1 ? 1 : st === -1 ? -1 : 0, uy = st === W ? 1 : st === -W ? -1 : 0, wl = side(q, -uy, ux), wr = side(q, uy, -ux);   // wall on the left / on the right of this stretch, in cells (0: none near)
+          const anchor = !along ? (lo[q] + hi[q]) / 2 : wr && (!wl || wr <= wl - 2) ? lo[q] : wl && (!wr || wl <= wr - 2) ? hi[q] : (lo[q] + hi[q]) / 2; it.O0.push(it.d - anchor); it.G0.push(it.kind === "bypass" ? res : TP * res); } }
+      // Loops that leave one straight run by turning the same way must turn one after another: the one nearest the turn side first,
+      // each of the others at least one pair spacing further along. Otherwise a later loop would cut across one that has not turned yet.
+      const maxK = order.reduce((m2, it) => Math.max(m2, it.O0.length), 0);
+      for (let k = 1; k < maxK; k++) { const lines = new Map();
+        for (const it of order) { if (it.O0.length <= k) continue; const a = it.V0[k - 1], b = it.V0[k], c2 = it.V0[k + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, Lw = Math.hypot(c2[0] - b[0], c2[1] - b[1]) || 1, ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L, s = -((c2[1] - b[1]) / Lw) * ux + ((c2[0] - b[0]) / Lw) * uy;   // -1: turns left, +1: right
+          if (Math.abs(s) < 0.5) continue; const sp = s < 0 ? -1 : 1; let se = sp;
+          // a sideways step (two opposite turns) can come out the other way round for a loop whose new place is on the other side of where it is now: such a loop really turns the opposite way
+          if (it.O0.length > k + 1) { const d3 = it.V0[k + 2], Lv = Math.hypot(d3[0] - c2[0], d3[1] - c2[1]) || 1, wx = (c2[0] - b[0]) / Lw, wy = (c2[1] - b[1]) / Lw, t2 = wx * ((d3[1] - c2[1]) / Lv) - wy * ((d3[0] - c2[0]) / Lv); if (Math.abs(t2) > 0.5 && Lw - t2 * it.O0[k + 1] + sp * it.O0[k - 1] < 0) se = -sp; }
+          const key = (it.back ? "b" : "f") + it.cells[it.ci[k - 1]] + ":" + Math.round(ux) + "," + Math.round(uy) + ":" + (se < 0 ? "L" : "R"); if (!lines.has(key)) lines.set(key, []); lines.get(key).push({ it, s: sp, se, L, nat: L + sp * it.O0[k], lat: it.O0[k - 1] }); }
+        for (const evs of lines.values()) { evs.sort((p, q) => evs[0].se < 0 ? q.lat - p.lat : p.lat - q.lat); let prev = -Infinity;
+          for (const ev of evs) { let st = Math.max(ev.nat, prev + PPw); if (k === 1) st = Math.max(st, 1.5 * res + ev.it.G0[1] / 2); ev.it.O0[k] = ev.s * (st - ev.L); prev = st; } } }
+      for (const it of order) { const V0 = it.V0, O0 = it.O0, G0 = it.G0, ok = V0.length > 1; it.guide = ok ? offsetStretches(V0, O0) : V0; it.gpa = ok ? offsetStretches(V0, O0.map((v, k) => v + G0[k] / 2)) : V0; it.gpb = ok ? offsetStretches(V0, O0.map((v, k) => v - G0[k] / 2)) : V0; it.gcells = it.cells; markLine(it.guide, Math.max(1, Math.round(TP / 2))); } }
     for (const it of order) { it.tag = pre + (it.kind === "bypass" ? "B" + (++nb) : "F" + (++nf));
+      if (set.laneMode !== "grid") continue;
       // guide: this loop's lane in the bundle, drawn on the grid
       const cl = it.cells, V = [], S = [], O = []; let arc = 0, e = 0;
       for (let j = 0; j < cl.length; j++) { if (j) arc += res; const mid0 = (lo[cl[j]] + hi[cl[j]]) / 2; e += Math.max(-SLIDE, Math.min(SLIDE, mid0 - e)); const corner = j === 0 || j === cl.length - 1 || (cl[j] - cl[j - 1]) !== (cl[j + 1] - cl[j]); if (corner || j % 3 === 0) { V.push(P(cl[j])); S.push(Math.min(sm2[cl[j]], (it.back ? rampB : rampF)(arc))); O.push(it.d - e); } }
@@ -963,7 +1008,7 @@ function routeAll(ctx, floor, set, ev, mans, cm) {
       const lead = openSimplify(V), pa = offsetPath(V, Hh), pb = offsetPath(V, Hh.map(v => -v));
       if (it.kind === "bypass") { byp[it.loop] = { lead, pa, pb }; tags[it.loop] = it.tag; }
       else { const s = strips[it.strip], ownR = new Set(s.segs.map(q => q.room)); s.tag = it.tag; s.leads = [lead]; s.pipes = [[pa, pb]]; s.crossed = !!it.crossed; for (const q of cl) { const ri = ctx.roomAt[q] - 1; if (ri >= 0 && !ownR.has(ri) && walk[q]) through[ri] += mU; } const first = cl.length * mU; for (const q of s.segs) if (leadOf[q.room] == null || first < leadOf[q.room]) leadOf[q.room] = first; } }
-    const hb = (n + 0.5) * LANE * res / 2, bx = ox + (x + 0.5) * res, by = oy + (y + 0.5) * res, bk = res * 0.9 * out;
+    const hb = (n + 0.5) * 2 * res / 2, bx = ox + (x + 0.5) * res, by = oy + (y + 0.5) * res, bk = res * 0.9 * out;
     manInfo.push({ horiz, out, n, a: horiz ? [bx - hb, by - bk] : [bx - bk, by - hb], b: horiz ? [bx + hb, by - bk] : [bx - bk, by + hb] }); });
   // a loop shared by several rooms goes on from one room to the next: a short pair laid around what is already there
   const cost = new Uint16Array(N), isT = new Uint8Array(N);
@@ -977,14 +1022,14 @@ function routeAll(ctx, floor, set, ev, mans, cm) {
     s.segs.forEach((sg, k) => { const free = sg.cells.filter(c => Docc[c] > 2); let lead = (s.leads && s.leads[k]) || [], E = lead.length ? lead[lead.length - 1] : null, tail = []; const pipes = s.pipes && s.pipes[k], sv = serp ? serpInCells(ctx, free, sg.p, E) : null;
       if (sv && sv.pts.length > 3) { const a0 = sv.pts[0]; if (E && Math.hypot(a0[0] - E[0], a0[1] - E[1]) > 3 * sg.p * res) { const ep = edgePath(ctx, free, E, a0); if (ep && ep.length > 1) { tail = ep; E = ep[ep.length - 1]; } }
         drawn += 2 * (polyLen(lead) + polyLen(tail)) + polyLen(sv.pts) + (E ? Math.hypot(E[0] - a0[0], E[1] - a0[1]) + Math.hypot(E[0] - sv.pts[sv.pts.length - 1][0], E[1] - sv.pts[sv.pts.length - 1][1]) : 0);
-        cov = Math.min(cov, sv.covered / Math.max(1, sg.cells.length)); segs.push({ lead, tail, pa: pipes ? pipes[0] : null, pb: pipes ? pipes[1] : null, pat: sv.pts, sup: [], ret: [] }); return; }
+        cov = Math.min(cov, sv.covered / Math.max(1, sg.cells.length)); segs.push({ lead, tail: squareUp(tail), pa: pipes ? pipes[0] : null, pb: pipes ? pipes[1] : null, pat: squareUp(sv.pts), sup: [], ret: [] }); return; }
       const sp = spiralInCells(ctx, free, sg.p, E);
       if (sp && E && Math.hypot(sp.sup[0][0] - E[0], sp.sup[0][1] - E[1]) > 3 * sg.p * res) { const ep = edgePath(ctx, free, E, sp.sup[0]); if (ep && ep.length > 1) { tail = ep; E = ep[ep.length - 1]; } }
       drawn += 2 * (polyLen(lead) + polyLen(tail)); if (!sp) { segs.push({ lead, tail, pa: pipes ? pipes[0] : null, pb: pipes ? pipes[1] : null, sup: [], ret: [] }); cov = 0; return; }
       drawn += polyLen(sp.sup) + polyLen(sp.ret) + (sp.ret.length ? Math.hypot(sp.sup[sp.sup.length - 1][0] - sp.ret[0][0], sp.sup[sp.sup.length - 1][1] - sp.ret[0][1]) : 0) + (E ? Math.hypot(E[0] - sp.sup[0][0], E[1] - sp.sup[0][1]) * 2 : 0);
-      cov = Math.min(cov, sp.covered / Math.max(1, sg.cells.length)); segs.push({ lead, tail, pa: pipes ? pipes[0] : null, pb: pipes ? pipes[1] : null, sup: sp.sup, ret: sp.ret }); });
+      cov = Math.min(cov, sp.covered / Math.max(1, sg.cells.length)); segs.push({ lead, tail: squareUp(tail), pa: pipes ? pipes[0] : null, pb: pipes ? pipes[1] : null, sup: squareUp(sp.sup), ret: squareUp(sp.ret) }); });
     spir.push({ loop: s.loop, room: s.room, part: s.part, m: s.m, tag: s.tag, wall: !!s.wall, crossed: !!s.crossed, segs, lead: segs[0] ? segs[0].lead : [], sup: segs[0] ? segs[0].sup : [], ret: segs[0] ? segs[0].ret : [], drawn: drawn * cm / 100, covered: cov }); });
-  const rt = { byp, bypPath, tags, spir, man: manInfo, tp: TP * res, launch: DEPTH * res, through, leadOf }; rt.cross = findCrossings(ctx, ev, rt); return rt;
+  const rt = { byp, bypPath, tags, spir, man: manInfo, tp: TP * res, launch: 5 * res, through, leadOf }; rt.cross = findCrossings(ctx, ev, rt); return rt;
 }
 /* self-check: the places where the centre-lines of two different loops cross each other */
 function findCrossings(ctx, ev, rt) {
