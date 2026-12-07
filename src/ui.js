@@ -200,11 +200,11 @@ function draw() {
       EVAL.loops.forEach((l, i) => { if (l.kind !== "bypass") return; const sm = PLAN.runs[l.run] && PLAN.runs[l.run].samples; if (!sm || !l.path) return; const run = ((rt.bypPath && rt.bypPath[i]) || l.path).map(k => [sm[k].x, sm[k].y]);
         const rs = run.length > 2 ? openSimplify(run) : run; if (rs.length < 2) return; const rr = offsetLine(rs, loopSide(l, rs) * gap), bl = rt.byp[i]; let sl = [], rl = [], leadLen = 0;
         if (bl && bl.pa && bl.pa.length > 1) { const q1 = bl.pa[bl.pa.length - 1], q2 = bl.pb[bl.pb.length - 1]; if (d2(q1, rs[0]) <= d2(q2, rs[0])) { sl = bl.pa; rl = bl.pb; } else { sl = bl.pb; rl = bl.pa; } leadLen = polyLen(bl.lead || []); }
-        const e1 = rs[rs.length - 1], e2 = rr[rr.length - 1]; rline(rl.concat(rr, [e1]), BYC, 1.5, RB, DD); rline(sl.concat(rs), BYC, 1.5, RB);
+        const e1 = rs[rs.length - 1], e2 = rr[rr.length - 1]; rline(squareUp(rl.concat(rr, [e1])), BYC, 1.5, RB, DD); rline(squareUp(sl.concat(rs)), BYC, 1.5, RB);
         const dl = 2 * (leadLen + polyLen(rs)) * unit / 100, mid = rs[(rs.length / 2) | 0]; labels.push([(rt.tags[i] || "B") + " · " + fmt(dl, 0) + " מ׳", mid[0], mid[1], BYC]); });
       // room loops, each in its own colour: the pair of pipes from the manifold, then the pattern in the room
       if (S.step >= 10) rt.spir.forEach((q, qi) => { const col = PAL[qi % PAL.length], sp = ((f.rooms[q.room] && f.rooms[q.room].sp) || S.set.spacing) / unit; let lc = null; (q.segs || [q]).forEach(sg => { let a = sg.pa || [], b = sg.pb || []; if (!sg.pa && sg.lead && sg.lead.length > 1) { a = offsetLine(sg.lead, gap / 2); b = offsetLine(sg.lead, -gap / 2); }
-          if (sg.tail && sg.tail.length > 1) { a = a.concat(offsetLine(sg.tail, gap / 2)); b = b.concat(offsetLine(sg.tail, -gap / 2)); }
+          if (sg.tail && sg.tail.length > 1) { a = squareUp(a.concat(offsetLine(sg.tail, gap / 2))); b = squareUp(b.concat(offsetLine(sg.tail, -gap / 2))); }
           const E = sg.lead && sg.lead.length ? sg.lead[sg.lead.length - 1] : null;
           if (sg.pat && sg.pat.length > 1) { const p0 = sg.pat[0], p1 = sg.pat[sg.pat.length - 1]; let s1 = a, s2 = b; if (a.length && b.length && d2(a[a.length - 1], p0) + d2(b[b.length - 1], p1) > d2(b[b.length - 1], p0) + d2(a[a.length - 1], p1)) { s1 = b; s2 = a; }
             const e1 = s1.length ? elbow(s1[s1.length - 1], s1[s1.length - 2], p0) : [], e2 = s2.length ? elbow(s2[s2.length - 1], s2[s2.length - 2], p1) : [];
