@@ -22,6 +22,7 @@ html = f"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>מתכנן חימום תת־רצפתי</title>
+<meta name="claude:search" content="מתכנן חימום תת־רצפתי: כלי לתכנון מערכת חימום רצפתי מבוססת מים על תוכנית בית מקובץ DWG, DXF או PDF. מזהים חדרים, ממקמים סעפת, פורסים מעגלי Bypass ומעגלי חדרים על רשת של 5 ס״מ, ובודקים אורכים, ספיקות וכתב כמויות. המסך מציג שרטוט קומה עם צנרת צבעונית ולוח צד בשבעה שלבים. Underfloor heating (UFH) loop layout planner, hydronic radiant floor design tool.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Hebrew:wght@400;500;600&display=swap">
 <style>
 {css}
