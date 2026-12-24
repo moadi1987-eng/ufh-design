@@ -804,14 +804,14 @@ function spiralInCells(ctx, cells, p, E) {
 /* a serpentine (back-and-forth) loop inside a set of cells, as one pipe: it enters at the corner nearest to where the pipes arrive, runs along
    one edge to the far side, comes back in parallel lanes one spacing apart, and ends beside the point where it entered.
    Lanes run along the short side of the area, and their number is even, so that the pipe finishes where it began. */
-function serpInCells(ctx, cells, p, E) {
+function serpInCells(ctx, cells, p, E, lanesVert) {   // lanesVert: true or false forces the direction of the lanes (for a pocket: along the pipe it hangs on)
   const { W, ox, oy, res } = ctx; if (!cells.length) return null; let bx0 = 1e9, by0 = 1e9, bx1 = -1, by1 = -1;
   for (const c of cells) { const x = c % W, y = (c / W) | 0; if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y; }
   const w = bx1 - bx0 + 3, h = by1 - by0 + 3, M = new Uint8Array(w * h); for (const c of cells) M[(((c / W) | 0) - by0 + 1) * w + ((c % W) - bx0 + 1)] = 1;
   const cc = components(w, h, c => M[c] === 1); if (!cc.comps.length) return null; cc.comps.sort((a, b) => b.cnt - a.cnt); let keep = cc.comps[0];
   if (E && cc.comps.length > 1) { const gx = (E[0] - ox) / res - bx0 + 1, gy = (E[1] - oy) / res - by0 + 1, dmin = {}; for (let c = 0; c < w * h; c++) { const id = cc.lab[c]; if (!id) continue; const d = Math.abs((c % w) + 0.5 - gx) + Math.abs(((c / w) | 0) + 0.5 - gy); if (dmin[id] == null || d < dmin[id]) dmin[id] = d; } for (const q of cc.comps) if (q.cnt >= 0.35 * cc.comps[0].cnt && dmin[q.id] < dmin[keep.id]) keep = q; }
   let kx0 = w, ky0 = h, kx1 = -1, ky1 = -1; for (let c = 0; c < w * h; c++) if (cc.lab[c] === keep.id) { const x = c % w, y = (c / w) | 0; if (x < kx0) kx0 = x; if (x > kx1) kx1 = x; if (y < ky0) ky0 = y; if (y > ky1) ky1 = y; }
-  const kw = kx1 - kx0 + 1, kh = ky1 - ky0 + 1, vert = kw >= kh, NU = vert ? kw : kh, NV = vert ? kh : kw, inset = ctx.edgeC || 2;
+  const kw = kx1 - kx0 + 1, kh = ky1 - ky0 + 1, vert = lanesVert == null ? kw >= kh : !!lanesVert, NU = vert ? kw : kh, NV = vert ? kh : kw, inset = ctx.edgeC || 2;
   const ex = E ? (E[0] - ox) / res - bx0 + 1 - kx0 : 0, ey = E ? (E[1] - oy) / res - by0 + 1 - ky0 : 0, flipU = (vert ? ex : ey) > NU / 2, flipV = (vert ? ey : ex) > NV / 2;
   const xy = (u, v) => { const uu = flipU ? NU - 1 - u : u, vv = flipV ? NV - 1 - v : v; return vert ? [uu + kx0, vv + ky0] : [vv + kx0, uu + ky0]; }, inn = (u, v) => { if (u < 0 || v < 0 || u >= NU || v >= NV) return false; const q = xy(u, v); return cc.lab[q[1] * w + q[0]] === keep.id; };
   let us = []; for (let u = inset; u <= NU - 1 - inset; u += p) us.push(u); if (us.length < 2) return null;
@@ -845,15 +845,22 @@ function routePath(ctx, starts, isTarget, stepCost) {
   if (goal < 0) return null; const cells = []; for (let s = goal; s >= 0; s = prev[s]) { const c = (s / 4) | 0; if (!cells.length || cells[cells.length - 1] !== c) cells.push(c); } return cells.reverse();
 }
 /* all cheapest paths from one start, with a price on turns: returns the cost and the predecessor of every (cell, heading) state */
-function routeTree(ctx, starts, stepCost) {   // starts: [cell, heading, cost to begin with]
+function routeTree(ctx, starts, stepCost, stopAt) {   // starts: [cell, heading, cost to begin with], or { n, cells, costs, extra } for many cells with every heading; stopAt: cells to stop at (the first one reached is the cheapest)
   const { W, N } = ctx, R = 1024, TURN = 100, dlt = [-1, 1, -W, W]; let wk = ctx._rt; if (!wk || wk.n !== N) { wk = ctx._rt = { n: N, dist: new Int32Array(N * 4), prev: new Int32Array(N * 4), done: new Uint8Array(N * 4), buckets: [] }; for (let i = 0; i < R; i++) wk.buckets.push([]); }   // a turn costs as much as two metres of pipe: routes run straight past small steps in a wall
-  const dist = wk.dist, prev = wk.prev, done = wk.done, buckets = wk.buckets; dist.fill(-1); prev.fill(-1); done.fill(0); for (let i = 0; i < R; i++) buckets[i].length = 0; const src = starts.map(s => [s[0] * 4 + s[1], s[2] || 0]).sort((p, q) => p[1] - q[1]); let count = 0, cur = 0, pi = 0;
-  const feed = () => { while (pi < src.length && src[pi][1] < cur + R - 520) { const k = src[pi][0], v = Math.max(src[pi][1], cur); pi++; if (dist[k] >= 0 && dist[k] <= v) continue; dist[k] = v; prev[k] = -1; buckets[v % R].push(k); count++; } };   // start states come in when the search reaches their cost
-  feed();
-  while (count > 0 || pi < src.length) { if (!count) { cur = Math.max(cur, src[pi][1]); feed(); continue; } const bk = buckets[cur % R]; if (!bk.length) { cur++; feed(); continue; } const s = bk.pop(); count--; if (done[s] || dist[s] !== cur) continue; done[s] = 1; const c = (s / 4) | 0, d = s & 3, x = c % W;
+  const dist = wk.dist, prev = wk.prev, done = wk.done, buckets = wk.buckets; dist.fill(-1); prev.fill(-1); done.fill(0); for (let i = 0; i < R; i++) buckets[i].length = 0;
+  // the start states, cheapest first: sC cell, sH heading (-1: all four), sV cost
+  let sC, sH, sV, sn = 0;
+  if (Array.isArray(starts)) { const s2 = starts.slice().sort((p, q) => (p[2] || 0) - (q[2] || 0)); sn = s2.length; sC = new Int32Array(sn); sH = new Int8Array(sn); sV = new Int32Array(sn); s2.forEach((s, i) => { sC[i] = s[0]; sH[i] = s[1]; sV[i] = s[2] || 0; }); }
+  else { const n = starts.n, cs = starts.costs, cl = starts.cells, ex = starts.extra || []; let mx = 0; for (let i = 0; i < n; i++) if (cs[i] > mx) mx = cs[i]; for (const s of ex) if ((s[2] || 0) > mx) mx = s[2] || 0; const cnt = new Int32Array(mx + 2); for (let i = 0; i < n; i++) cnt[cs[i] + 1]++; for (const s of ex) cnt[(s[2] || 0) + 1]++; for (let i = 1; i <= mx + 1; i++) cnt[i] += cnt[i - 1];
+    sn = n + ex.length; sC = new Int32Array(sn); sH = new Int8Array(sn); sV = new Int32Array(sn); for (let i = 0; i < n; i++) { const k = cnt[cs[i]]++; sC[k] = cl[i]; sH[k] = -1; sV[k] = cs[i]; } for (const s of ex) { const k = cnt[s[2] || 0]++; sC[k] = s[0]; sH[k] = s[1]; sV[k] = s[2] || 0; } }
+  let count = 0, cur = 0, pi = 0;
+  const put = (k, v) => { if (dist[k] >= 0 && dist[k] <= v) return; dist[k] = v; prev[k] = -1; buckets[v % R].push(k); count++; };
+  const feed = () => { while (pi < sn && sV[pi] < cur + R - 520) { const v = Math.max(sV[pi], cur), c = sC[pi], h = sH[pi]; pi++; if (h >= 0) put(c * 4 + h, v); else { put(c * 4, v); put(c * 4 + 1, v); put(c * 4 + 2, v); put(c * 4 + 3, v); } } };   // start states come in when the search reaches their cost
+  feed(); let goal = -1;
+  while (count > 0 || pi < sn) { if (!count) { cur = Math.max(cur, sV[pi]); feed(); continue; } const bk = buckets[cur % R]; if (!bk.length) { cur++; feed(); continue; } const s = bk.pop(); count--; if (done[s] || dist[s] !== cur) continue; done[s] = 1; const c = (s / 4) | 0, d = s & 3, x = c % W; if (stopAt && stopAt[c]) { goal = s; break; }
     for (let nd = 0; nd < 4; nd++) { if ((nd ^ 1) === d) continue; if ((nd === 0 && x === 0) || (nd === 1 && x === W - 1)) continue; const n = c + dlt[nd]; if (n < 0 || n >= N) continue; const sc = stepCost[n]; if (!sc) continue;
       const v = cur + sc + (nd !== d ? TURN : 0), ns = n * 4 + nd; if (dist[ns] < 0 || v < dist[ns]) { dist[ns] = v; prev[ns] = s; buckets[v % R].push(ns); count++; } } }
-  return { dist, prev };
+  return { dist, prev, goal };
 }
 /* a line parallel to a path, at its own signed distance at every point (left of the direction of travel is positive).
    Where the line would fold back on itself on the inside of a corner, the points that overshoot are dropped. */
@@ -917,6 +924,30 @@ function edgePath(ctx, free, from, to) {
   if (prev[t] === -2) return null; const cells = []; for (let c = t; c >= 0; c = prev[c]) cells.push(c); cells.reverse();
   return openSimplify(cells.map(k => [ox + ((k % W) + 0.5) * res, oy + (((k / W) | 0) + 0.5) * res]));
 }
+/* Heated rooms that cannot be reached through an opening: for each, the thinnest place in a wall it shares with a room that can be
+   reached, as a rectangle 90 cm long across that wall. The designer reviews these and keeps, moves or deletes them.
+   start: the manifold's cell, or -1 to start from the largest group of connected rooms. Returns [{ room, to, pts }]. */
+function suggestOpenings(ctx, floor, start) {
+  const { W, H, N, walk, ox, oy, res, resCm } = ctx, grp = new Int32Array(N), sizes = [0]; let g = 0;
+  for (let c0 = 0; c0 < N; c0++) { if (!walk[c0] || grp[c0]) continue; g++; let n = 0; const st = [c0]; grp[c0] = g; while (st.length) { const c = st.pop(), x = c % W; if (ctx.roomAt[c] > 0) n++; for (const k of [c - 1, c + 1, c - W, c + W]) { if (k < 0 || k >= N || grp[k] || !walk[k]) continue; if ((k === c - 1 && x === 0) || (k === c + 1 && x === W - 1)) continue; grp[k] = g; st.push(k); } } sizes.push(n); }
+  let home = start >= 0 && grp[start] ? grp[start] : 0; if (!home) { for (let i = 1; i <= g; i++) if (!home || sizes[i] > sizes[home]) home = i; } if (!home) return [];
+  const ok = new Uint8Array(g + 1); ok[home] = 1; const out = [], LIM = Math.round(60 / resCm), D = new Int16Array(N), from = new Int32Array(N), LEN = Math.round(90 / resCm);
+  for (let round = 0; round < 40; round++) { let best = null;
+    floor.rooms.forEach((r, ri) => { if (!r.heated) return; let gi = 0; for (let c = 0; c < N && !gi; c++) if (ctx.roomAt[c] === ri + 1 && walk[c]) gi = grp[c]; if (!gi || ok[gi]) return;
+      // from this room's floor, through wall cells only, to the floor of a room that can be reached
+      D.fill(-1); const q = []; for (let c = 0; c < N; c++) if (ctx.roomAt[c] === ri + 1 && walk[c]) { D[c] = 0; from[c] = -1; q.push(c); }
+      for (let h = 0; h < q.length; h++) { const c = q[h], d = D[c]; if (d > LIM) break; const x = c % W; for (const k of [c - 1, c + 1, c - W, c + W]) { if (k < 0 || k >= N || D[k] >= 0) continue; if ((k === c - 1 && x === 0) || (k === c + 1 && x === W - 1)) continue;
+          if (walk[k]) { if (ok[grp[k]] && ctx.roomAt[k] > 0 && d > 0 && (!best || d < best.d)) { let p = c; while (p >= 0 && D[p] > 0) p = from[p]; if (p >= 0) best = { d, ri, gi, to: ctx.roomAt[k] - 1, r0: p, n0: k }; } continue; }
+          if (ctx.blocked[k]) continue; D[k] = d + 1; from[k] = c; q.push(k); } } });
+    if (!best) break; const rx = best.r0 % W, ry = (best.r0 / W) | 0, nx = best.n0 % W, ny = (best.n0 / W) | 0, alongY = Math.abs(nx - rx) >= Math.abs(ny - ry);   // the pipes cross along x: the opening runs along y
+    // how far along the wall this room and that room really face each other
+    const inRoom = (x, y, room) => x >= 0 && y >= 0 && x < W && y < H && walk[y * W + x] && ctx.roomAt[y * W + x] === room + 1, faces = s => alongY ? inRoom(rx, ry + s, best.ri) && inRoom(nx, ny + s, best.to) : inRoom(rx + s, ry, best.ri) && inRoom(nx + s, ny, best.to);
+    let lo = 0, hi = 0; while (lo > -LEN && faces(lo - 1)) lo--; while (hi < LEN && faces(hi + 1)) hi++;
+    let s0 = -(LEN >> 1), s1 = s0 + LEN - 1; if (s0 < lo) { s1 += lo - s0; s0 = lo; } if (s1 > hi) { s0 -= s1 - hi; s1 = hi; } s0 = Math.max(s0, lo); s1 = Math.min(s1, hi); if (s1 - s0 < 5) { s0 = Math.min(s0, -3); s1 = Math.max(s1, 3); }   // 90 cm where the wall allows, never beyond the stretch the two rooms share
+    const gx0 = alongY ? Math.min(rx, nx) : rx + s0, gx1 = alongY ? Math.max(rx, nx) : rx + s1, gy0 = alongY ? ry + s0 : Math.min(ry, ny), gy1 = alongY ? ry + s1 : Math.max(ry, ny);
+    const x0 = ox + gx0 * res, x1 = ox + (gx1 + 1) * res, y0 = oy + gy0 * res, y1 = oy + (gy1 + 1) * res; out.push({ room: best.ri, to: best.to, cm: best.d * resCm, pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] }); ok[best.gi] = 1; }
+  return out;
+}
 /* stage 3: lay every loop as one pipe run, without pipes crossing.
    From each manifold one tree of routes reaches all its loops. Loops that share a stretch of the tree run side by side as lanes,
    one spacing apart, in the order in which they later turn off: a loop that turns left sits left of one that goes on. So the lanes
@@ -944,7 +975,7 @@ function routeAll(ctx, floor, set, ev, mans, cm) {
     // the Bypass does not run across the front of its own manifold: the other loops leave through that gap
     const inFront = c => { if (c < 0) return false; const cx = c % W, cy = (c / W) | 0, lat = Math.abs(horiz ? cx - x : cy - y), fw = (horiz ? cy - y : cx - x) * out; return fw >= -1 && fw <= DEPTH + 1 && lat <= mine.length + 1; };
     { const firstAt = new Map();   // two Bypass loops that begin at the same point of the wall line: each starts a little further along its own way, so each has its own place to arrive
-      for (const it of mine) { if (it.kind !== "bypass") continue; const l = ev.loops[it.loop], sm = ctx.runs[l.run].samples; let p = l.path.slice(); while (p.length > 2 && inFront(sm[p[0]].c)) p.shift(); const key = l.run + ":" + p[0]; firstAt.set(key, (firstAt.get(key) || 0) + 1); it.bp = p; it.bkey = key; }
+      for (const it of mine) { if (it.kind !== "bypass") continue; const l = ev.loops[it.loop], sm = ctx.runs[l.run].samples; let p = l.path.slice(); while (p.length > 2 && inFront(sm[p[0]].c)) p.shift(); while (p.length > 2 && inFront(sm[p[p.length - 1]].c)) p.pop(); const key = l.run + ":" + p[0]; firstAt.set(key, (firstAt.get(key) || 0) + 1); it.bp = p; it.bkey = key; }
       for (const it of mine) { if (it.kind !== "bypass") continue; const l = ev.loops[it.loop], sm = ctx.runs[l.run].samples; let p = it.bp; const okAt = k => sm[p[k]].c >= 0 && (!ev.dist || ev.dist[sm[p[k]].c] >= 0); if (firstAt.get(it.bkey) > 1 && p.length > 4 && okAt(1)) p = p.slice(1);   // only if the next point of the line can be reached from the manifold
         bypPath[it.loop] = p; it.targets = [sm[p[0]].c]; it.bsm = sm; } }
     for (const it of mine) if (it.kind === "room") it.targets = strips[it.strip].segs[0].cells;
@@ -958,14 +989,14 @@ function routeAll(ctx, floor, set, ev, mans, cm) {
     const b90 = base(set.crossWalls === true ? 90 : 0), b250 = base(250), onT = new Uint8Array(N), notT = new Uint8Array(N).fill(1), cost = new Uint16Array(N), BAND = 10; let Dt = null;
     const starts = [[s0, sd, 0]]; if (b0 >= 0) starts.push([b0, sd ^ 1, 60]);
     const far = it => { let b = 0; for (const c of it.targets) if (c >= 0) { const d = Math.abs((c % W) - x) + Math.abs(((c / W) | 0) - y); if (d > b) b = d; break; } return b; };
-    const bestPath = (tr, targets) => { let bs = -1, bd = Infinity; for (const c of targets) { if (c < 0) continue; for (let d = 0; d < 4; d++) { const v = tr.dist[c * 4 + d]; if (v >= 0 && v < bd) { bd = v; bs = c * 4 + d; } } } if (bs < 0) return null; const cells = []; for (let s = bs; s >= 0; s = tr.prev[s]) { const c = (s / 4) | 0; if (!cells.length || cells[cells.length - 1] !== c) cells.push(c); } return cells.reverse(); };
-    const par = new Int32Array(N).fill(-2), tcost = new Int32Array(N), treeCells = [];   // par: the cell before this one on the way from the manifold (-1 at a root)
+    const stopM = new Uint8Array(N), bestPath = (tr, targets) => { let bs = -1, bd = Infinity; if (tr.goal >= 0) bs = tr.goal; else for (const c of targets) { if (c < 0) continue; for (let d = 0; d < 4; d++) { const v = tr.dist[c * 4 + d]; if (v >= 0 && v < bd) { bd = v; bs = c * 4 + d; } } } if (bs < 0) return null; const cells = []; for (let s = bs; s >= 0; s = tr.prev[s]) { const c = (s / 4) | 0; if (!cells.length || cells[cells.length - 1] !== c) cells.push(c); } return cells.reverse(); };
+    const par = new Int32Array(N).fill(-2), tcost = new Int32Array(N), treeCells = [], nearT = new Uint8Array(N), tCells = new Int32Array(N), tCosts = new Int32Array(N); let treeN = 0;   // par: the cell before this one on the way from the manifold (-1 at a root)
     for (const it of mine.slice().sort((a, b) => far(b) - far(a))) { let p = null;
-      for (const bc of [b90]) { const src = []; if (!treeCells.length) { for (const s of starts) src.push(s); } else { for (const q of treeCells) for (let d = 0; d < 4; d++) src.push([q, d, tcost[q]]); for (const s of starts) if (par[s[0]] === -2) src.push(s); }
-        for (let c = 0; c < N; c++) { const v = bc[c]; cost[c] = !v ? 0 : onT[c] ? 0 : (Dt && Dt[c] <= BAND ? v + 25 : v); }   // the tree itself is closed: a route may start from any point of it, but may not cross it or come back to it
-        const off = bestPath(routeTree(ctx, src, cost), it.targets); if (off) { const pre = []; for (let q = par[off[0]]; q >= 0; q = par[q]) pre.push(q); p = pre.reverse().concat(off); if (bc === b250 && it.kind === "room") strips[it.strip].wall = true; break; } }
+      for (const bc of [b90]) { let src; if (!treeN) src = starts.slice(); else src = { n: treeN, cells: tCells, costs: tCosts, extra: starts.filter(s => par[s[0]] === -2) };
+        for (let c = 0; c < N; c++) { const v = bc[c]; cost[c] = !v ? 0 : onT[c] ? 0 : (nearT[c] ? v + 25 : v); }   // the tree itself is closed: a route may start from any point of it, but may not cross it or come back to it
+        for (const q of it.targets) if (q >= 0) stopM[q] = 1; const off = bestPath(routeTree(ctx, src, cost, stopM), it.targets); for (const q of it.targets) if (q >= 0) stopM[q] = 0; if (off) { const pre = []; for (let q = par[off[0]]; q >= 0; q = par[q]) pre.push(q); p = pre.reverse().concat(off); if (bc === b250 && it.kind === "room") strips[it.strip].wall = true; break; } }
       const isBack = !!p && b0 >= 0 && p[0] === b0; it.back = isBack; it.cells = p ? (isBack ? back.slice(0, -1) : launch.slice(0, -1)).concat(p) : launch.slice(); it.ok = !!p;
-      if (p) { for (let j = 0; j < p.length; j++) { const q = p[j]; if (par[q] === -2) { par[q] = j ? p[j - 1] : -1; tcost[q] = j ? tcost[p[j - 1]] + 7 : (isBack ? 60 : 0); treeCells.push(q); onT[q] = 1; notT[q] = 0; } } Dt = dtCheb(notT, W, H); } }
+      if (p) { for (let j = 0; j < p.length; j++) { const q = p[j]; if (par[q] === -2) { par[q] = j ? p[j - 1] : -1; tcost[q] = j ? tcost[p[j - 1]] + 7 : (isBack ? 60 : 0); treeCells.push(q); tCells[treeN] = q; tCosts[treeN] = tcost[q]; treeN++; onT[q] = 1; notT[q] = 0; const qx = q % W, qy = (q / W) | 0; for (let dy = -BAND; dy <= BAND; dy++) { const yy = qy + dy; if (yy < 0 || yy >= H) continue; for (let dx = -BAND; dx <= BAND; dx++) { const xx = qx + dx; if (xx >= 0 && xx < W) nearT[yy * W + xx] = 1; } } } } } }
     // a loop whose room cannot be reached without breaking through a wall gets no pipes from the manifold: it is reported, not drawn through the wall
     const dead = mine.filter(it => !it.ok); for (const it of dead) { mine.splice(mine.indexOf(it), 1); if (it.kind === "room") { const s = strips[it.strip]; s.noRoute = true; s.noWay = true; s.leads = [[]]; s.pipes = [null]; } else { byp[it.loop] = { lead: [], pa: [], pb: [] }; } }
     // left-to-right order of the lanes, by walking the tree of routes: at every fork the routes that turn left come first, then loops
@@ -1066,9 +1097,9 @@ function routeAll(ctx, floor, set, ev, mans, cm) {
       for (const it of order) { const id = order.indexOf(it) + 1, cl = it.path; it.gcells = cl || it.cells;
         if (!cl || !cl.length) { it.guide = []; it.gpa = []; it.gpb = []; it.failed = !it.covered; continue; }
         if (cl.length < 2) { it.guide = [P(cl[0])]; it.gpa = []; it.gpb = []; continue; }   // the loop's own area starts right at its port
-        for (let q = 0; q < N; q++) oth[q] = laid[q] && laid[q] !== id ? 1 : 0; const Dn = dtCheb(oth, W, H), ci = [0]; for (let j = 1; j < cl.length - 1; j++) if ((cl[j] - cl[j - 1]) !== (cl[j + 1] - cl[j])) ci.push(j); ci.push(cl.length - 1);
+        const Dn = q => { const qx = q % W, qy = (q / W) | 0; let best = 9; for (let dy = -5; dy <= 5; dy++) { const yy = qy + dy; if (yy < 0 || yy >= H) continue; for (let dx = -5; dx <= 5; dx++) { const xx = qx + dx; if (xx < 0 || xx >= W) continue; const o = laid[yy * W + xx]; if (o && o !== id) { const d = Math.max(Math.abs(dx), Math.abs(dy)); if (d < best) best = d; } } } return best; }, ci = [0];   /* Dn: cells to the nearest pipe of another loop */ for (let j = 1; j < cl.length - 1; j++) if ((cl[j] - cl[j - 1]) !== (cl[j + 1] - cl[j])) ci.push(j); ci.push(cl.length - 1);
         const V = ci.map(j => P(cl[j])), gmax = (it.kind === "bypass" ? 1 : TP) / 2, Hs = [];
-        for (let k = 0; k < ci.length - 1; k++) { let h = gmax; for (let j = ci[k]; j <= ci[k + 1]; j++) { const q = cl[j]; h = Math.min(h, (Dn[q] - 1) / 2, walk[q] ? Math.max(0.5, Dw[q] - 1.5) : 0.5); } Hs.push(Math.max(0.5, h) * res); }
+        for (let k = 0; k < ci.length - 1; k++) { let h = gmax; for (let j = ci[k]; j <= ci[k + 1]; j++) { const q = cl[j]; h = Math.min(h, (Dn(q) - 1) / 2, walk[q] ? Math.max(0.5, Dw[q] - 1.5) : 0.5); } Hs.push(Math.max(0.5, h) * res); }
         it.guide = V; it.gpa = offsetStretches(V, Hs); it.gpb = offsetStretches(V, Hs.map(v => -v));
         if (it.kind === "bypass") { const bp0 = bypPath[it.loop] || [], e2 = V[V.length - 1]; let bk = 0, bd = Infinity; for (let k = 0; k < Math.min(6, Math.max(1, bp0.length - 3)); k++) { const sp = it.bsm[bp0[k]], d = Math.hypot(sp.x - e2[0], sp.y - e2[1]); if (d < bd) { bd = d; bk = k; } } if (bk) bypPath[it.loop] = bp0.slice(bk); }   // the line along the wall starts where the lane arrived
         const rad = Math.max(1, Math.round(TP / 2)); for (const q of cl) { const qx = q % W, qy = (q / W) | 0; for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) { const xx = qx + dx, yy = qy + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H && walk[yy * W + xx]) { occ[yy * W + xx] = 1; if (!who[yy * W + xx]) who[yy * W + xx] = it.kind === "room" ? it.strip + 1 : -1; } } } } }
@@ -1114,22 +1145,88 @@ function routeAll(ctx, floor, set, ev, mans, cm) {
   for (const s of strips) { if (!s.leads) { s.leads = [[]]; s.pipes = [null]; } for (let k = 1; k < s.segs.length; k++) { const prevLead = s.leads[k - 1], from = prevLead && prevLead.length ? ctx.nearWalk(ctx.cellOf(prevLead[prevLead.length - 1][0], prevLead[prevLead.length - 1][1])) : -1; let cells = null;
       if (from >= 0) { const Do = dtCheb(occ, W, H), me = strips.indexOf(s) + 1; for (let c = 0; c < N; c++) cost[c] = !walk[c] ? 0 : (occ[c] && who[c] !== me ? 0 : 10 + (Do[c] < TP ? (TP - Do[c]) * 4 : 0)); cost[from] = 10;
         isT.fill(0); let any = false; for (const c of s.segs[k].cells) if (walk[c] && Do[c] > 2) { isT[c] = 1; any = true; } if (any) cells = routePath(ctx, [from], isT, cost); }
-      const pts = cells ? openSimplify(cells.map(P)) : []; if (pts.length > 1) { const me = strips.indexOf(s) + 1; for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], b = pts[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]), st = Math.max(1, Math.ceil(L / (res * 0.5))); for (let t = 0; t <= st; t++) { const x = Math.floor((a[0] + (b[0] - a[0]) * t / st - ox) / res), y = Math.floor((a[1] + (b[1] - a[1]) * t / st - oy) / res); for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H && walk[yy * W + xx]) { occ[yy * W + xx] = 1; if (!who[yy * W + xx]) who[yy * W + xx] = me; } } } } } else if (k) s.noLink = true;
+      const pts = cells ? openSimplify(cells.map(P)) : []; if (pts.length > 1) { const me = strips.indexOf(s) + 1; for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], b = pts[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]), st = Math.max(1, Math.ceil(L / (res * 0.5))); for (let t = 0; t <= st; t++) { const x = Math.floor((a[0] + (b[0] - a[0]) * t / st - ox) / res), y = Math.floor((a[1] + (b[1] - a[1]) * t / st - oy) / res); for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H && walk[yy * W + xx]) { occ[yy * W + xx] = 1; if (!who[yy * W + xx]) who[yy * W + xx] = me; } } } } } else if (k) { s.noLink = true; (s.unlinked = s.unlinked || []).push(s.segs[k].room); }
       s.leads.push(pts); s.pipes.push(null); } }
-  // spirals in the cells that no transit pipe has taken
-  const Docc = dtCheb(occ, W, H), spir = [];
-  strips.forEach(s => { let drawn = 0, cov = 1; const segs = [];
-    s.segs.forEach((sg, k) => { const free = sg.cells.filter(c => Docc[c] > 2); let lead = (s.leads && s.leads[k]) || [], E = lead.length ? lead[lead.length - 1] : null, tail = []; const pipes = s.pipes && s.pipes[k], sv = serp ? serpInCells(ctx, free, sg.p, E) : null;
-      if (sv && sv.pts.length > 3) { const a0 = sv.pts[0]; if (E && Math.hypot(a0[0] - E[0], a0[1] - E[1]) > 3 * sg.p * res) { const ep = edgePath(ctx, free, E, a0); if (ep && ep.length > 1) { tail = ep; E = ep[ep.length - 1]; } }
-        drawn += 2 * (polyLen(lead) + polyLen(tail)) + polyLen(sv.pts) + (E ? Math.hypot(E[0] - a0[0], E[1] - a0[1]) + Math.hypot(E[0] - sv.pts[sv.pts.length - 1][0], E[1] - sv.pts[sv.pts.length - 1][1]) : 0);
-        cov = Math.min(cov, sv.covered / Math.max(1, sg.cells.length)); segs.push({ lead, tail: squareUp(tail), pa: pipes ? pipes[0] : null, pb: pipes ? pipes[1] : null, pat: squareUp(sv.pts), sup: [], ret: [] }); return; }
-      const sp = spiralInCells(ctx, free, sg.p, E);
-      if (sp && E && Math.hypot(sp.sup[0][0] - E[0], sp.sup[0][1] - E[1]) > 3 * sg.p * res) { const ep = edgePath(ctx, free, E, sp.sup[0]); if (ep && ep.length > 1) { tail = ep; E = ep[ep.length - 1]; } }
-      drawn += 2 * (polyLen(lead) + polyLen(tail)); if (!sp) { segs.push({ lead, tail, pa: pipes ? pipes[0] : null, pb: pipes ? pipes[1] : null, sup: [], ret: [] }); cov = 0; return; }
-      drawn += polyLen(sp.sup) + polyLen(sp.ret) + (sp.ret.length ? Math.hypot(sp.sup[sp.sup.length - 1][0] - sp.ret[0][0], sp.sup[sp.sup.length - 1][1] - sp.ret[0][1]) : 0) + (E ? Math.hypot(E[0] - sp.sup[0][0], E[1] - sp.sup[0][1]) * 2 : 0);
-      cov = Math.min(cov, sp.covered / Math.max(1, sg.cells.length)); segs.push({ lead, tail: squareUp(tail), pa: pipes ? pipes[0] : null, pb: pipes ? pipes[1] : null, sup: squareUp(sp.sup), ret: squareUp(sp.ret) }); });
-    spir.push({ loop: s.loop, room: s.room, part: s.part, m: s.m, tag: s.tag, wall: !!s.wall, noRoute: !!s.noRoute || !!s.noLink, noWay: !!s.noWay, byTransit: !!s.covered, segs, lead: segs[0] ? segs[0].lead : [], sup: segs[0] ? segs[0].sup : [], ret: segs[0] ? segs[0].ret : [], drawn: drawn * cm / 100, covered: cov }); });
-  const rt = { byp, bypPath, tags, spir, man: manInfo, tp: TP * res, launch: 5 * res, through, leadOf }; rt.cross = findCrossings(ctx, ev, rt); return rt;
+  // Patterns in the cells that no transit pipe has taken. A loop fills the main part of its area first. A part that this leaves out
+  // (behind a kitchen island, round a corner, cut off by a wardrobe) is reached by a short pair of pipes along the edge and filled too.
+  const Docc = dtCheb(occ, W, H), spir = [], cellA2 = ctx.resCm * ctx.resCm / 1e4, st1 = new Int32Array(N), st2 = new Int32Array(N); let sn = 0;
+  const dist2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]), cellW = q => { const gx = Math.floor((q[0] - ox) / res), gy = Math.floor((q[1] - oy) / res); return gx < 0 || gy < 0 || gx >= W || gy >= H ? -1 : gy * W + gx; };
+  const stampLine = (pl, r, id) => { for (let i = 1; i < (pl || []).length; i++) { const a = pl[i - 1], b = pl[i], L = dist2(a, b), n = Math.max(1, Math.ceil(L / (res * 0.5))); for (let s = 0; s <= n; s++) { const q = cellW([a[0] + (b[0] - a[0]) * s / n, a[1] + (b[1] - a[1]) * s / n]); if (q < 0) continue; const qx = q % W, qy = (q / W) | 0; for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { const xx = qx + dx, yy = qy + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H) st1[yy * W + xx] = id; } } } };
+  const patternIn = (free, p, E) => { let tail = [], E2 = E; const sv = serp ? serpInCells(ctx, free, p, E) : null;
+    if (sv && sv.pts.length > 3) { const a0 = sv.pts[0], aL = sv.pts[sv.pts.length - 1]; if (E && dist2(a0, E) > 3 * p * res) { const ep = edgePath(ctx, free, E, a0); if (ep && ep.length > 1) { tail = ep; E2 = ep[ep.length - 1]; } }
+      return { tail: squareUp(tail), pat: squareUp(sv.pts), sup: [], ret: [], lines: [sv.pts], covered: sv.covered, len: 2 * polyLen(tail) + polyLen(sv.pts) + (E2 ? dist2(E2, a0) + dist2(E2, aL) : 0) }; }
+    const sp = spiralInCells(ctx, free, p, E); if (!sp) return null;
+    if (E && dist2(sp.sup[0], E) > 3 * p * res) { const ep = edgePath(ctx, free, E, sp.sup[0]); if (ep && ep.length > 1) { tail = ep; E2 = ep[ep.length - 1]; } }
+    return { tail: squareUp(tail), sup: squareUp(sp.sup), ret: squareUp(sp.ret), lines: [sp.sup, sp.ret], covered: sp.covered, len: 2 * polyLen(tail) + polyLen(sp.sup) + polyLen(sp.ret) + (sp.ret.length ? dist2(sp.sup[sp.sup.length - 1], sp.ret[0]) : 0) + (E2 ? dist2(E2, sp.sup[0]) * 2 : 0) }; };
+  const leftOut = (free, lines, p) => {   // the parts of the area farther than one spacing from the pattern, when they are big enough to need pipe of their own
+    const id = ++sn; for (const pl of lines) stampLine(pl, p, id); const left = free.filter(q => st1[q] !== id); if (left.length * cellA2 < 0.6) return [];
+    const id2 = ++sn; for (const q of left) st2[q] = id2; const out = [];
+    for (const q0 of left) { if (st2[q0] !== id2) continue; const comp = [q0], stack = [q0]; st2[q0] = -id2; while (stack.length) { const q = stack.pop(), x = q % W; for (const k of [q - 1, q + 1, q - W, q + W]) { if (k < 0 || k >= N || st2[k] !== id2) continue; if ((k === q - 1 && x === 0) || (k === q + 1 && x === W - 1)) continue; st2[k] = -id2; comp.push(k); stack.push(k); } } if (comp.length * cellA2 >= 0.6) out.push(comp); }
+    return out.sort((p1, p2) => p2.length - p1.length).slice(0, 3); };
+  const lcost = new Uint16Array(N), lT = new Uint8Array(N), outM = new Uint8Array(N);
+  strips.forEach((s, si) => { let drawn = 0, cov = 1; const segs = [], me = si + 1;
+    s.segs.forEach((sg, k) => { let free = sg.cells.filter(c => Docc[c] > 2); const lead = (s.leads && s.leads[k]) || [], E = lead.length ? lead[lead.length - 1] : null, pipes = s.pipes && s.pipes[k];
+      if (s.segs.length === 1 && !s.noWay && free.length * cellA2 < 2 && free.length < 0.4 * sg.cells.length) { s.covered = true; segs.push({ lead, tail: [], pa: pipes ? pipes[0] : null, pb: pipes ? pipes[1] : null, sup: [], ret: [] }); drawn += 2 * polyLen(lead); return; }   // most of this area is under the pipes of other loops
+      let P0 = patternIn(free, sg.p, E); const extra = [];
+      if (P0) { const lf = leftOut(free, P0.lines, sg.p);
+        if (lf.length && E) { outM.fill(1); for (const q of free) outM[q] = 0; const De = dtCheb(outM, W, H); let from = cellW(E); const taken = ++sn;
+          for (const X of lf) { if (from < 0) break; lcost.fill(0); for (const q of free) lcost[q] = st1[q] === taken ? 0 : 10 + Math.min(Math.max(De[q] - 1, 0), 8) * 5; for (const q of sg.cells) if (!lcost[q] && who[q] === me) lcost[q] = 12; lcost[from] = 10;   // through this loop's own area, keeping to its edge
+            lT.fill(0); for (const q of X) lT[q] = 1; const path = routePath(ctx, [from], lT, lcost); if (!path || path.length < 2) continue;
+            const pts = openSimplify(path.map(P)); stampLine(pts, 2, taken); extra.push({ link: pts, cells: X }); from = path[path.length - 1]; }
+          if (extra.length) { const inX = ++sn; for (const ex of extra) for (const q of ex.cells) st2[q] = inX;
+            const main = free.filter(q => st1[q] !== taken && st2[q] !== inX), P1 = patternIn(main, sg.p, E); if (P1) P0 = P1;
+            for (const ex of extra) ex.pat = patternIn(ex.cells.filter(q => st1[q] !== taken), sg.p, ex.link[ex.link.length - 1]); } } }
+      drawn += 2 * polyLen(lead); if (!P0) { segs.push({ lead, tail: [], pa: pipes ? pipes[0] : null, pb: pipes ? pipes[1] : null, sup: [], ret: [] }); cov = 0; return; }
+      drawn += P0.len; let served = P0.covered; segs.push({ lead, tail: P0.tail, pa: pipes ? pipes[0] : null, pb: pipes ? pipes[1] : null, pat: P0.pat, sup: P0.sup, ret: P0.ret });
+      for (const ex of extra) { if (!ex.pat) continue; drawn += 2 * polyLen(ex.link) + ex.pat.len; served += ex.pat.covered; segs.push({ lead: ex.link, tail: ex.pat.tail, pa: null, pb: null, pat: ex.pat.pat, sup: ex.pat.sup, ret: ex.pat.ret, extra: true }); }
+      cov = Math.min(cov, served / Math.max(1, sg.cells.length)); });
+    spir.push({ loop: s.loop, room: s.room, part: s.part, m: s.m, tag: s.tag, wall: !!s.wall, noRoute: !!s.noRoute || !!s.noLink, noWay: !!s.noWay, byTransit: !!s.covered, parts: (ev.loops[s.loop] || {}).n || 1, unlinked: s.unlinked || [], segs, lead: segs[0] ? segs[0].lead : [], sup: segs[0] ? segs[0].sup : [], ret: segs[0] ? segs[0].ret : [], drawn: drawn * cm / 100, covered: cov }); });
+  const coldLeft = [];
+  // Pockets: floor that passing pipes cut off from every loop's own area. The pipe that runs beside such a pocket turns into it,
+  // fills it back and forth, and comes out again one spacing further along, so no warm floor is left without pipe.
+  { const idS = ++sn; for (const q of spir) for (const sg of q.segs) { const pr = Math.max(2, Math.round(((floor.rooms[q.room] && floor.rooms[q.room].sp) || set.spacing) / ctx.resCm)); for (const pl of [sg.pat, sg.sup, sg.ret]) if (pl && pl.length > 1) stampLine(pl, pr, idS); }
+    const inLine = q => !ctx.Dr || !ctx.ringClosed.has(ctx.ringLab[q]) || ctx.Dr[q] > 2, idC = ++sn, cold = []; for (let q = 0; q < N; q++) if (ctx.pipe[q] && Docc[q] > 2 && st1[q] !== idS && inLine(q)) { st2[q] = idC; cold.push(q); }
+    const pockets = []; for (const q0 of cold) { if (st2[q0] !== idC) continue; const comp = [q0], stack = [q0]; st2[q0] = -idC; while (stack.length) { const q = stack.pop(), x = q % W; for (const k of [q - 1, q + 1, q - W, q + W]) { if (k < 0 || k >= N || st2[k] !== idC) continue; if ((k === q - 1 && x === 0) || (k === q + 1 && x === W - 1)) continue; st2[k] = -idC; comp.push(k); stack.push(k); } } if (comp.length * cellA2 >= 0.6) pockets.push(comp); }
+    pockets.sort((a, b) => b.length - a.length);
+    for (const comp of pockets.slice(0, 16)) { const near = new Map(), tally = {}; for (let j = 0; j < comp.length; j += 5) { const r2 = ctx.roomAt[comp[j]] - 1; tally[r2] = (tally[r2] || 0) + 1; } const homeRoom = +Object.keys(tally).sort((a, b) => tally[b] - tally[a])[0];   // lanes whose own strip of floor touches this pocket
+      for (const q of comp) { const qx = q % W, qy = (q / W) | 0; for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) { const xx = qx + dx, yy = qy + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue; const w = who[yy * W + xx]; if (w > 0) near.set(w - 1, (near.get(w - 1) || 0) + 1); } }
+      const ri = ctx.roomAt[comp[0]] - 1, p = Math.max(2, Math.round(((floor.rooms[ri] && floor.rooms[ri].sp) || set.spacing) / ctx.resCm)), estLen = comp.length * cellA2 / (p * ctx.resCm / 100);
+      const cands = [...near.keys()].map(si => ({ si, q: spir[si] })).filter(o => o.q && !o.q.noRoute && o.q.segs[0] && o.q.segs[0].pa && o.q.segs[0].pa.length > 1 && o.q.drawn + estLen <= set.limit).sort((a, b) => a.q.drawn - b.q.drawn);   // the loop with the most length to spare first
+      let done = false;
+      for (const cd of cands) { if (done) break; const sg0 = cd.q.segs[0]; let best = null;   // the nearest point of one of its two pipes
+        for (const key of ["pa", "pb"]) { const pl = sg0[key]; for (let i = 1; i < pl.length; i++) { const a = pl[i - 1], b = pl[i], L2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2; if (L2 < (2 * p * res) ** 2) continue; for (let j = 0; j < comp.length; j += 7) { const cq = P(comp[j]), t = Math.max(0, Math.min(1, ((cq[0] - a[0]) * (b[0] - a[0]) + (cq[1] - a[1]) * (b[1] - a[1])) / L2)), d = Math.hypot(a[0] + (b[0] - a[0]) * t - cq[0], a[1] + (b[1] - a[1]) * t - cq[1]); if (!best || d < best.d) best = { d, key, i, pt: [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t] }; } } }
+        if (!best || best.d > 8 * res) continue; const pl = sg0[best.key], a = pl[best.i - 1], b = pl[best.i];
+        const sv = serpInCells(ctx, comp, p, best.pt, Math.abs(b[1] - a[1]) > Math.abs(b[0] - a[0])); if (!sv || sv.pts.length < 4) continue;   // lanes along the pipe, so the pattern begins and ends side by side on it
+        const L = Math.hypot(b[0] - a[0], b[1] - a[1]), ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L, along = q => (q[0] - a[0]) * ux + (q[1] - a[1]) * uy; let pts = sv.pts.map(q => [q[0], q[1]]), t0 = along(pts[0]), t1 = along(pts[pts.length - 1]);
+        if (t1 < t0) { pts.reverse(); const tt = t0; t0 = t1; t1 = tt; } const m = 0.5 * res; if (t0 < m || t1 > L - m || t1 - t0 < 0.5 * res) continue;   // both ends of the pocket pattern must meet this straight run of the pipe, one after the other
+        const A0 = [a[0] + ux * t0, a[1] + uy * t0], A1 = [a[0] + ux * t1, a[1] + uy * t1], add = (polyLen(pts) + Math.hypot(A0[0] - pts[0][0], A0[1] - pts[0][1]) + Math.hypot(A1[0] - pts[pts.length - 1][0], A1[1] - pts[pts.length - 1][1]) - (t1 - t0)) * cm / 100;
+        if (cd.q.drawn + add > set.limit) continue;
+        sg0[best.key] = squareUp(pl.slice(0, best.i).concat([A0], pts, [A1], pl.slice(best.i))); cd.q.drawn += add; cd.q.pockets = (cd.q.pockets || 0) + 1; done = true; }
+      if (!done && comp.length * cellA2 >= 2) coldLeft.push({ room: homeRoom, m2: comp.length * cellA2 }); } }
+  const rt = { coldLeft, byp, bypPath, tags, spir, man: manInfo, tp: TP * res, launch: 5 * res, through, leadOf }; rt.cross = findCrossings(ctx, ev, rt); rt.share = pipeShare(ctx, ev, rt, floor.rooms.length); rt.cold = coldFloor(ctx, ev, rt, floor.rooms.length); return rt;
+}
+/* every pipe of the layout as [loop key, line, weight]: "F<n>" for room loop n, "B<n>" for a Bypass loop; weight 2 where one line stands for a pair */
+function pipeLines(ctx, ev, rt) {
+  const out = []; rt.spir.forEach((q, i) => q.segs.forEach(sg => { if (sg.pa && sg.pa.length > 1) { out.push(["F" + i, sg.pa, 1]); out.push(["F" + i, sg.pb, 1]); } else if (sg.lead && sg.lead.length > 1) out.push(["F" + i, sg.lead, 2]); if (sg.tail && sg.tail.length > 1) out.push(["F" + i, sg.tail, 2]); for (const pl of [sg.pat, sg.sup, sg.ret]) if (pl && pl.length > 1) out.push(["F" + i, pl, 1]); }));
+  ev.loops.forEach((l, i) => { if (l.kind !== "bypass") return; const b = rt.byp[i]; if (b) for (const pl of [b.pa, b.pb]) if (pl && pl.length > 1) out.push(["B" + i, pl, 1]); const sm = ctx.runs[l.run].samples, run = ((rt.bypPath || {})[i] || l.path).map(k => [sm[k].x, sm[k].y]); if (run.length > 1) out.push(["B" + i, run, 2]); });
+  return out;
+}
+/* how many metres of each loop's pipe lie in each room: the heat of a room comes from every pipe in it, also from pipes on their way elsewhere */
+function pipeShare(ctx, ev, rt, nRooms) {
+  const { W, H, ox, oy, res } = ctx, m = ctx.resCm / 100, out = {};
+  for (const [key, pl, w] of pipeLines(ctx, ev, rt)) { const a = out[key] || (out[key] = new Float64Array(nRooms)); for (let i = 1; i < pl.length; i++) { const p = pl[i - 1], q = pl[i], L = Math.hypot(q[0] - p[0], q[1] - p[1]), n = Math.max(1, Math.ceil(L / (res * 0.5))), part = L / res * m / n * w;
+      for (let s = 0; s < n; s++) { const t = (s + 0.5) / n, x = Math.floor((p[0] + (q[0] - p[0]) * t - ox) / res), y = Math.floor((p[1] + (q[1] - p[1]) * t - oy) / res); if (x < 0 || y < 0 || x >= W || y >= H) continue; const ri = ctx.roomAt[y * W + x] - 1; if (ri >= 0) a[ri] += part; } } }
+  return out;
+}
+/* heated floor farther than 20 cm from every pipe: the total, by room, and the patches of half a square metre and more */
+function coldFloor(ctx, ev, rt, nRooms) {
+  const { W, H, N, ox, oy, res } = ctx, mk = new Uint8Array(N), cellA = ctx.resCm * ctx.resCm / 1e4, FAR = Math.round(20 / ctx.resCm);
+  for (const [, pl] of pipeLines(ctx, ev, rt)) for (let i = 1; i < pl.length; i++) { const p = pl[i - 1], q = pl[i], L = Math.hypot(q[0] - p[0], q[1] - p[1]), n = Math.max(1, Math.ceil(L / (res * 0.5))); for (let s = 0; s <= n; s++) { const x = Math.floor((p[0] + (q[0] - p[0]) * s / n - ox) / res), y = Math.floor((p[1] + (q[1] - p[1]) * s / n - oy) / res); if (x >= 0 && y >= 0 && x < W && y < H) mk[y * W + x] = 1; } }
+  const D = dtCheb(mk, W, H), skip = new Uint8Array(nRooms), cold = new Uint8Array(N), byRoom = new Float64Array(nRooms); rt.spir.forEach(q => { if (!q.noWay) return; const l = ev.loops[q.loop]; for (const ri of (l.rooms || [l.room])) skip[ri] = 1; });   // a room with no way in is reported separately
+  let heated = 0, total = 0; for (let c = 0; c < N; c++) { if (!ctx.pipe[c]) continue; const ri = ctx.roomAt[c] - 1; if (ri < 0 || skip[ri]) continue; heated += cellA; if (D[c] > FAR) { cold[c] = 1; total += cellA; byRoom[ri] += cellA; } }
+  const patches = [], seen = new Uint8Array(N); for (let c0 = 0; c0 < N; c0++) { if (!cold[c0] || seen[c0]) continue; let n = 0, sx = 0, sy = 0; const st = [c0]; seen[c0] = 1; while (st.length) { const c = st.pop(), x = c % W; n++; sx += x; sy += (c / W) | 0; for (const k of [c - 1, c + 1, c - W, c + W]) { if (k < 0 || k >= N || seen[k] || !cold[k]) continue; if ((k === c - 1 && x === 0) || (k === c + 1 && x === W - 1)) continue; seen[k] = 1; st.push(k); } }
+    if (n * cellA >= 0.5) patches.push({ x: ox + (sx / n + 0.5) * res, y: oy + (sy / n + 0.5) * res, m2: n * cellA, room: ctx.roomAt[c0] - 1 }); }
+  return { heated, total, byRoom, patches };
 }
 /* self-check: the places where the centre-lines of two different loops cross each other */
 function findCrossings(ctx, ev, rt) {
@@ -1143,4 +1240,4 @@ function findCrossings(ctx, ev, rt) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { parseDXF, kbDecode, bboxOf, polyArea, pointInPoly, centroid, guessRole, clusterPlans, suggestUnit, detectRooms, suggestZones, UNITS, insunitsToCm, simplify, packGeo, unpackGeo, nearestEdge, splitPoly, blockedArea, detectZones, ROOM_TYPES, UNHEATED_TYPES, typeFromName, mergePolys, planContext, evalManifold, rankManifolds, distField, pathTo, DEF_SET, rasterFloor, manifoldLen, routeAll };
+if (typeof module !== "undefined") module.exports = { parseDXF, kbDecode, bboxOf, polyArea, pointInPoly, centroid, guessRole, clusterPlans, suggestUnit, detectRooms, suggestZones, UNITS, insunitsToCm, simplify, packGeo, unpackGeo, nearestEdge, splitPoly, blockedArea, detectZones, ROOM_TYPES, UNHEATED_TYPES, typeFromName, mergePolys, planContext, evalManifold, rankManifolds, distField, pathTo, DEF_SET, rasterFloor, manifoldLen, routeAll, suggestOpenings };
