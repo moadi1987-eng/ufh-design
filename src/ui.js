@@ -54,8 +54,12 @@ function evalCur() {
 /* lay the pipes, then feed what was actually laid back into the loop count: how much floor the transit pipes cover in the rooms they
    cross, how far each room really is, and whether a drawn loop came out longer than the limit. Then lay them again. */
 function routeNow() {
-  const f = curFloor(), ctx = PLAN, cells = EVAL.cells, mansArg = mansOf(f).map((m, i) => ({ c: cells[i], dir: m.dir })), adj = { bump: {}, noMerge: [] }, bumped = {}, lessDone = {}, sig = e => JSON.stringify(e.loops.map(l => [l.rooms || l.run, l.n])); let ev = EVAL;
-  for (let it = 0; it < 4; it++) { let rt; try { rt = routeAll(ctx, f, S.set, ev, mansArg, S.unit); } catch (e) { rt = { byp: {}, bypPath: {}, tags: {}, spir: [], man: [], cross: [] }; } ev.route = rt; ev.spir = rt.spir; if (it === 3 || !rt.through) break;
+  const f = curFloor(), ctx = PLAN, cells = EVAL.cells, mansArg = mansOf(f).map((m, i) => ({ c: cells[i], dir: m.dir })), adj = { bump: {}, noMerge: [] }, bumped = {}, lessDone = {}, sig = e => JSON.stringify(e.loops.map(l => [l.rooms || l.run, l.n])); let ev = EVAL, best = null;
+  // how good a layout is: loops without a route and crossings first, then loops over the limit, then floor left cold, then the number of loops
+  const grade = (e, rt) => [rt.spir.filter(q => q.noRoute && !q.noWay).length + (rt.cross ? rt.cross.length : 0), rt.spir.filter(q => q.drawn > S.set.limit + 0.5).length, rt.cold ? Math.round(rt.cold.total) : 0, e.ports], better = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i]; return false; };
+  for (let it = 0; it < 4; it++) { let rt; try { rt = routeAll(ctx, f, S.set, ev, mansArg, S.unit); } catch (e) { rt = { byp: {}, bypPath: {}, tags: {}, spir: [], man: [], cross: [] }; } ev.route = rt; ev.spir = rt.spir;
+    const g = grade(ev, rt); if (!best || better(g, best.g)) best = { ev, g };   // a later pass that turns out worse does not replace an earlier, better one
+    if (it === 3 || !rt.through) break;
     // the first pass only measures; lengths are judged once the loop count rests on measured routes; the last extra pass is only for a loop that is still too long
     const long = it === 0 ? [] : rt.spir.filter(q => q.drawn > S.set.limit + 0.5), apart = it === 2 ? [] : rt.spir.filter(q => q.noRoute && !q.noWay && (ev.loops[q.loop].rooms || []).length > 1); let again = long.length + apart.length; if (it === 2 && !long.length) break;
     for (const q of long.concat(apart)) { const l = ev.loops[q.loop]; if ((l.rooms || []).length > 1) for (const r of (q.unlinked && q.unlinked.length && !long.includes(q) ? q.unlinked : l.rooms)) adj.noMerge.push(r); else adj.bump[l.room] = (adj.bump[l.room] || 0) + 1; }   // a shared loop that could not reach one of its rooms lets only that room go
@@ -65,10 +69,14 @@ function routeNow() {
     adj.throughM = rt.through; adj.leadM = rt.leadOf; const ne = evalManifold(ctx, f, S.set, cells, true, adj); ne.skipped = (adj.skip || []).slice();
     if (!again && sig(ne) === sig(ev) && (it > 0 || !rt.spir.some(q => q.drawn > S.set.limit + 0.5))) break;
     ne.cells = cells; ne.paths = ne.loops.map(l => l.entry >= 0 ? pathTo(ctx, ne.dist, l.entry) : []); ev = ne; }
-  EVAL = ev; EVAL.cen = null;
+  EVAL = best ? best.ev : ev; EVAL.cen = null;
 }
 function chooseAlt(i) { const f = curFloor(), t = TOP && TOP.alts[i]; if (!t) return; pushUndo(); f.mans = t.mans.map(mm => ({ p: [mm.x, mm.y], dir: mm.dir, len: null })); changed(); }
-function runRank(forcePairs) { const f = curFloor(); setStatus("מחשב חלופות…"); setTimeout(() => { const c2 = plan(); const rk = c2 ? rankManifolds(c2, f, S.set, S.unit, f.src || null, forcePairs) : { singles: [], pairs: [], need: 0 }; const usePairs = !!forcePairs && rk.pairs.length > 0; TOP = { alts: usePairs ? rk.pairs : rk.singles, pairs: usePairs, need: rk.need }; setStatus(""); if (!TOP.alts.length) flash("לא נמצא קיר מתאים. סמן ״לאפשר גם בחללי מגורים״, או מקם ידנית."); renderAll(); }, 30); }
+/* lay the pipes once from a suggested position: how many loops find no way from there */
+function tryAlt(ctx, f, alt) { try { const mans = alt.mans.map(m => ({ c: ctx.nearWalk(ctx.cellOf(m.x, m.y)), dir: m.dir })), cells = mans.map(m => m.c); if (cells.some(c => c < 0)) return null; const e = evalManifold(ctx, f, S.set, cells, true), rt = routeAll(ctx, f, S.set, e, mans, S.unit); return { fail: rt.spir.filter(q => q.noRoute && !q.noWay).length + (rt.cross ? rt.cross.length : 0) }; } catch (e) { return null; } }
+function runRank(forcePairs) { const f = curFloor(); setStatus("מחשב חלופות…"); setTimeout(() => { const c2 = plan(); const rk = c2 ? rankManifolds(c2, f, S.set, S.unit, f.src || null, forcePairs, 6) : { singles: [], pairs: [], need: 0 }; const usePairs = !!forcePairs && rk.pairs.length > 0; TOP = { alts: usePairs ? rk.pairs : rk.singles, pairs: usePairs, need: rk.need };
+    if (c2) { TOP.alts.forEach((a, i) => { a.rank0 = i; a.tried = tryAlt(c2, f, a); }); TOP.alts.sort((a, b) => ((a.tried ? a.tried.fail : 50) - (b.tried ? b.tried.fail : 50)) || a.rank0 - b.rank0); TOP.alts = TOP.alts.slice(0, 3); }   /* a position from which every loop finds its way comes before one where some do not */
+    setStatus(""); if (!TOP.alts.length) flash("לא נמצא קיר מתאים. סמן ״לאפשר גם בחללי מגורים״, או מקם ידנית."); renderAll(); }, 30); }
 function loopState(l) { return l.len > S.set.limit ? "חריגה" : l.len > S.set.target ? "אזהרה" : "תקין"; }
 let S = fresh(), GEO = null, PBB = null, PROLE = null, clusters = [], clSel = new Set();
 let view = { s: 1, x: 0, y: 0 }, cw = 0, ch = 0, dpr = 1, ctx = null, cv = null, COL = {};
@@ -628,7 +636,7 @@ function panelManifold(p) {
     if (!TOP.pairs && TOP.need > maxP) put(p, el("div", { class: "note warn", text: "גם במיקום הטוב ביותר נדרשים " + TOP.need + " מעגלים, יותר מ־" + maxP + " היציאות של סעפת אחת. בשלב ״מעגלים״ תופיע הצעה איך לצמצם, ואפשר גם ללחוץ ״הצע שתי סעפות״." }));
     put(p, el("ul", { class: "list" }, TOP.alts.map((t, i) => { const on = ms.length === t.mans.length && t.mans.every((mm, k) => Math.hypot(ms[k].p[0] - mm.x, ms[k].p[1] - mm.y) < 1e-6);
       return el("li", { class: "stack" + (on ? " sel" : "") }, el("div", { class: "line" }, el("span", { class: "tag", text: String(i + 1) }), el("strong", { class: "name", text: "ב" + t.mans.map(mm => f.rooms[mm.room].name).join(" + ") }), el("button", { class: "btn small" + (on ? " on" : ""), onclick: () => chooseAlt(i) }, on ? "נבחרה" : "בחר")),
-        el("div", { class: "num", style: "white-space:normal;flex:1 1 100%", text: (t.mans.length > 1 ? t.portsBy.join(" + ") : t.ports) + " מעגלים · הארוך " + fmt(t.max, 1) + " מ׳ · צנרת מעבר " + fmt(t.transit, 0) + " מ׳ · " + hiddenWord(t.hidden) + (t.src != null ? " · " + fmt(t.src, 1) + " מ׳ ממקור החום" : "") + (t.over ? " · חורג ב־" + t.over + " מעגלים" : "") + (t.tight ? " · הקיר קצר לסעפת" : "") + (t.viol ? " · " + t.viol + " חריגות אורך" : "") })); })));
+        el("div", { class: "num", style: "white-space:normal;flex:1 1 100%", text: (t.mans.length > 1 ? t.portsBy.join(" + ") : t.ports) + " מעגלים · הארוך " + fmt(t.max, 1) + " מ׳ · צנרת מעבר " + fmt(t.transit, 0) + " מ׳ · " + hiddenWord(t.hidden) + (t.src != null ? " · " + fmt(t.src, 1) + " מ׳ ממקור החום" : "") + (t.over ? " · חורג ב־" + t.over + " מעגלים" : "") + (t.tight ? " · הקיר קצר לסעפת" : "") + (t.viol ? " · " + t.viol + " חריגות אורך" : "") + (t.tried ? (t.tried.fail ? " · בפריסת ניסיון " + t.tried.fail + " מעגלים לא מצאו מסלול" : " · בפריסת ניסיון כל המעגלים מצאו מסלול") : "") })); })));
   }
   const e = evalCur();
   if (ms.length && e) {
@@ -664,7 +672,8 @@ function panelLoops(p) {
   if (!ms.length || !e) { put(p, el("div", { class: "note warn", text: "קודם ממקמים את הסעפת." })); return; }
   const nB = e.nByp || 0, budget = e.budget || maxP * ms.length;
   put(p, el("p", { text: "בסעפת יש מספר יציאות קבוע. מעגלי ה־Bypass תופסים את שלהם, והחדרים מתחלקים בשאר: חדר גדול מפוצל למעגלים שווים, וחדרים קטנים וסמוכים חולקים מעגל אחד כדי שלא ייצאו מעגלים קצרים." }),
-    el("div", { class: "note" + (e.over ? " warn" : "") }, el("strong", { text: e.ports + " מעגלים מתוך " + budget + " יציאות" }), el("br"), nB + " מעגלי Bypass ו־" + (e.ports - nB) + " מעגלי חדרים." + (e.over ? " חסרות " + e.over + " יציאות." : "")));
+    el("div", { class: "note" + (e.over ? " warn" : "") }, el("strong", { text: e.ports + " מעגלים מתוך " + budget + " יציאות" }), el("br"), nB + " מעגלי Bypass ו־" + (e.ports - nB) + " מעגלי חדרים." + (e.over ? " חסרות " + e.over + " יציאות." : ""),
+      e.stretchedTo > S.set.target ? el("div", { text: "היעד הוא " + S.set.target + " מ׳ למעגל. כדי לצמצם את מספר המעגלים הם הוארכו עד " + e.stretchedTo + " מ׳" + (e.over ? ", וגם כך הם לא נכנסים בסעפת אחת. עם סעפת שנייה כל מעגל נשאר עד היעד." : ".") }) : null));
   put(p, 
     e.over ? fitNote(f, e) : null,
     e.route && e.route.cross ? el("div", { class: "note" + (e.route.cross.length ? " warn" : "") }, e.route.cross.length ? el("strong", { text: "בדיקה עצמית: ב־" + e.route.cross.length + " מקומות צינורות של מעגלים שונים מצטלבים." }) : el("strong", { text: "בדיקה עצמית: אין אף הצטלבות בין צינורות." }), e.route.cross.length ? el("div", { text: "המקומות מסומנים על השרטוט בעיגול כתום." }) : el("div", { text: "הצנרת מונחת על רשת של 5 ס״מ, כמו על לוחות הפינים. משבצת שמעגל אחד תפס סגורה לכל האחרים." }),
@@ -698,6 +707,20 @@ function panelLengths(p) {
 const WET = ["חדר רחצה", "שירותים"];
 function roomTi(r) { return r.ti || (WET.includes(r.type) ? 24 : S.set.tin); }
 function roomQ(r) { return r.q || S.set.q; }
+const COVERS = [[0.02, "אריחים או קרמיקה"], [0.04, "ויניל"], [0.1, "פרקט או למינציה"], [0.15, "שטיח"]];   /* resistance of the floor finish, m2K/W */
+/* does the floor of each heated room give the heat the room needs, at its spacing and at the water temperatures of the system (EN 1264-2) */
+function floorCheck(f) {
+  const D = S.set.pipe / 1000, R = S.set.cover == null ? 0.02 : S.set.cover, su = (S.set.screed || 45) / 1000, tv = S.set.tf, tr = S.set.tr, sg = Math.max(1, tv - tr), out = [];
+  f.rooms.forEach((r, i) => { if (!r.heated || !PLAN || !(PLAN.areaPipe[i] > 0.2)) return; const ti = roomTi(r), need = roomQ(r), sp = r.sp || S.set.spacing, dH = meanDiff(tv, tr, ti), K = floorKH(sp / 100, R, su, D), gives = K * dH;
+    let rec = null; for (const s of [20, 15, 10]) if (floorKH(s / 100, R, su, D) * dH >= need) { rec = s; break; }
+    const dNeed = need / K, E = Math.exp(sg / Math.max(0.1, dNeed)), tvNeed = ti + sg * E / (E - 1);   /* the flow temperature at which this spacing is enough, with the same spread */
+    out.push({ i, name: r.name, need, gives, ok: gives >= need - 0.5, sp, rec, tvNeed }); });
+  return out;
+}
+function applyRecSpacing() {
+  const f = curFloor(), fc = floorCheck(f); pushUndo(); let n = 0; for (const q of fc) { const want = q.rec || 10, r = f.rooms[q.i]; if (want === q.sp) continue; if (want === S.set.spacing) delete r.sp; else r.sp = want; n++; }
+  if (n) { changed(); flash("המרווח עודכן ב־" + n + " חדרים, והמעגלים חושבו מחדש."); } else flash("המרווחים כבר מתאימים. אין מה לשנות.");
+}
 function numF(label, key, lo, hi, step, aria) { return el("label", { class: "dimf" }, el("span", { text: label }), el("input", { type: "number", inputmode: "decimal", min: String(lo), max: String(hi), step: String(step || 1), value: String(S.set[key]), "aria-label": aria || label, onchange: setNum(key, lo, hi) })); }
 function panelHeat(p) {
   const f = curFloor(), u = S.unit; put(p, el("h2", { text: "הפסדי חום" }), el("p", { text: "לכל חדר קובעים את טמפרטורת התכנון ואת ההספק שהרצפה צריכה לספק. מהמספרים האלה נגזרות בשלב ״תוצאות״ הספיקה בכל מעגל וטמפרטורת הרצפה." }),
@@ -715,6 +738,8 @@ function panelSystem(p) {
   put(p, el("h2", { text: "מערכת" }), el("p", { text: "ההגדרות של הצינור ושל הפריסה. הן חלות על כל הבית, ואת המרווח אפשר לשנות אחר כך לכל חדר בנפרד." }),
     el("h3", { text: "צינור" }), el("div", { class: "dimgrid" }, el("label", { class: "dimf" }, el("span", { text: "קוטר, מ״מ" }), el("select", { "aria-label": "קוטר הצינור במילימטרים", onchange: e => { pushUndo(); S.set.pipe = +e.target.value; changed(); } }, [16, 17, 20].map(v => el("option", { value: String(v), text: String(v), selected: S.set.pipe === v ? "" : null })))),
       numF("אורך מרבי, מ׳", "limit", 40, 200, 5, "האורך המרבי של מעגל במטרים"), numF("אורך יעד, מ׳", "target", 40, 150, 5, "אורך היעד של מעגל במטרים"), numF("רדיוס כיפוף, ס״מ", "bend", 5, 20, 1, "רדיוס הכיפוף המזערי בסנטימטרים")),
+    el("h3", { text: "רצפה" }), el("div", { class: "dimgrid" }, el("label", { class: "dimf" }, el("span", { text: "כיסוי הרצפה" }), el("select", { "aria-label": "סוג כיסוי הרצפה", onchange: e => { pushUndo(); S.set.cover = +e.target.value; changed(); } }, COVERS.map(o => el("option", { value: String(o[0]), text: o[1], selected: Math.abs((S.set.cover == null ? 0.02 : S.set.cover) - o[0]) < 1e-6 ? "" : null })))),
+      numF("מדה מעל הצינור, מ״מ", "screed", 20, 100, 5, "עובי המדה מעל הצינור במילימטרים")),
     el("h3", { text: "פריסה" }), el("div", { class: "dimgrid" }, el("label", { class: "dimf" }, el("span", { text: "מרווח בחדר, ס״מ" }), el("select", { "aria-label": "המרווח בין הצינורות בחדר בסנטימטרים", onchange: e => { pushUndo(); S.set.spacing = +e.target.value; TOP = null; changed(); } }, [10, 15, 20].map(v => el("option", { value: String(v), text: String(v), selected: S.set.spacing === v ? "" : null })))),
       el("label", { class: "dimf" }, el("span", { text: "מרווח מעבר, ס״מ" }), el("select", { "aria-label": "המרווח בין צינורות המעבר בסנטימטרים", onchange: e => { pushUndo(); S.set.transit = +e.target.value; changed(); } }, [5, 10, 15].map(v => el("option", { value: String(v), text: String(v), selected: (S.set.transit || 10) === v ? "" : null })))),
       el("label", { class: "dimf" }, el("span", { text: "מרחק מהקיר, ס״מ" }), el("select", { "aria-label": "המרחק בין הקירות לפריסה בסנטימטרים", onchange: e => { pushUndo(); S.set.edge = +e.target.value; changed(); } }, [5, 10, 15, 20].map(v => el("option", { value: String(v), text: String(v), selected: (S.set.edge || 10) === v ? "" : null })))),
@@ -744,11 +769,17 @@ function panelResults(p) {
   const res = loopResults(f, e), ms = mansOf(f), dT = S.set.tf - S.set.tr;
   put(p, el("p", { text: "לכל מעגל: ההספק שהוא מספק, הספיקה, מפל הלחץ בצינור וטמפרטורת הרצפה. מים " + S.set.tf + "/" + S.set.tr + " °C, צינור " + S.set.pipe + " מ״מ." }),
     el("div", { class: "scroll" }, el("table", { class: "sum" }, el("thead", null, el("tr", null, el("th", { text: "מעגל" }), el("th", { class: "n", text: "ואט" }), el("th", { class: "n", text: "ליטר לדקה" }), el("th", { class: "n", text: "קילופסקל" }), el("th", { class: "n", text: "רצפה °C" }))),
-      el("tbody", null, res.map(r => { const bad = r.kpa > 25 || (r.tf != null && r.tf > r.lim); return el("tr", { class: bad ? "bad" : null }, el("td", null, r.name, bad ? el("div", { class: "num", text: [r.kpa > 25 ? "מפל לחץ מעל 25 קילופסקל" : null, r.tf != null && r.tf > r.lim ? "רצפה חמה מ־" + r.lim + " °C" : null].filter(Boolean).join(" · ") }) : null), el("td", { class: "n", text: fmt(r.W, 0) }), el("td", { class: "n", text: fmt(r.lpm, 2) }), el("td", { class: "n", text: fmt(r.kpa, 1) }), el("td", { class: "n", text: r.tf == null ? "" : fmt(r.tf, 1) })); })))));
+      el("tbody", null, res.map(r => { const bad = r.kpa > 25 || (r.tf != null && r.tf > r.lim); return el("tr", { class: bad ? "bad" : null }, el("td", null, r.name, bad ? el("div", { class: "num", text: [r.kpa > 35 ? "מפל לחץ מעל 35 קילופסקל (350 מיליבר), הגבול למעגל" : r.kpa > 25 ? "מפל לחץ מעל 25 קילופסקל: גבוה, אך מתחת לגבול של 35" : null, r.tf != null && r.tf > r.lim ? "רצפה חמה מ־" + r.lim + " °C" : null].filter(Boolean).join(" · ") }) : null), el("td", { class: "n", text: fmt(r.W, 0) }), el("td", { class: "n", text: fmt(r.lpm, 2) }), el("td", { class: "n", text: fmt(r.kpa, 1) }), el("td", { class: "n", text: r.tf == null ? "" : fmt(r.tf, 1) })); })))));
   ms.forEach((m, i) => { const mine = res.filter(r => (r.m || 0) === i); if (!mine.length) return; const flow = mine.reduce((s, r) => s + r.lpm, 0), head = mine.reduce((s, r) => Math.max(s, r.kpa), 0), W = mine.reduce((s, r) => s + r.W, 0);
     put(p, el("div", { class: "note" }, el("strong", { text: (ms.length > 1 ? "סעפת " + (i + 1) : "הסעפת") + ": " + fmt(flow, 1) + " ליטר לדקה, " + fmt(head, 1) + " קילופסקל" }), el("br"), mine.length + " מעגלים, " + fmt(W / 1000, 2) + " קילוואט. מפל הלחץ הוא של המעגל הקשה ביותר, בלי הסעפת, הברזים וקו ההזנה.")); });
   if (dT <= 0) put(p, el("div", { class: "note warn", text: "טמפרטורת החזרה צריכה להיות נמוכה מטמפרטורת ההזנה. מתקנים בשלב ״מערכת״." }));
-  put(p, el("div", { class: "note", text: "זה חישוב מקורב. ההספק של כל חדר מתחלק בין המעגלים לפי אורך הצנרת שיש לכל אחד בחדר, כולל צנרת שרק עוברת בו. מפל הלחץ לפי נוסחת בלזיוס בצינור ישר, וטמפרטורת הרצפה לפי העקומה הבסיסית של התקן האירופי 1264. החישוב עוד לא בודק שהמרווח וטמפרטורת המים מספיקים כדי לספק את ההספק." }), nextBtn("המשך לייצוא", 13));
+  else { const fc = floorCheck(f), short = fc.filter(q => !q.ok), tvAll = fc.reduce((m, q) => Math.max(m, q.tvNeed), 0), cov = (COVERS.find(o => Math.abs(o[0] - (S.set.cover == null ? 0.02 : S.set.cover)) < 1e-6) || [0, "כיסוי"])[1];
+    put(p, el("h3", { text: "האם הרצפה מספקת את החום" }), el("p", { text: "לכל חדר: ההספק שהוא צריך לעומת מה שהרצפה נותנת במרווח שלו, במים " + S.set.tf + "/" + S.set.tr + " °C, עם " + cov + " ומדה של " + (S.set.screed || 45) + " מ״מ מעל הצינור." }),
+      el("div", { class: "scroll" }, el("table", { class: "sum" }, el("thead", null, el("tr", null, el("th", { text: "חדר" }), el("th", { class: "n", text: "מרווח" }), el("th", { class: "n", text: "נדרש, ואט למ״ר" }), el("th", { class: "n", text: "הרצפה נותנת" }), el("th", { class: "n", text: "מרווח מומלץ" }))),
+        el("tbody", null, fc.map(q => el("tr", { class: q.ok ? null : "bad" }, el("td", null, q.name, q.ok ? null : el("div", { class: "num", text: q.rec ? "חסר. מרווח " + q.rec + " ס״מ מספיק" : "חסר גם במרווח 10. נדרשת הזנה של " + fmt(Math.ceil(q.tvNeed), 0) + " °C" })), el("td", { class: "n", text: String(q.sp) }), el("td", { class: "n", text: fmt(q.need, 0) }), el("td", { class: "n", text: fmt(q.gives, 0) }), el("td", { class: "n", text: q.rec ? String(q.rec) : "10" })))))),
+      el("div", { class: "note" + (short.length ? " warn" : "") }, el("strong", { text: short.length ? "ב־" + short.length + " מתוך " + fc.length + " חדרים הרצפה לא מספקת את ההספק." : "בכל " + fc.length + " החדרים הרצפה מספקת את ההספק." }), el("br"), short.length ? "במרווחים הנוכחיים נדרשת טמפרטורת הזנה של " + fmt(Math.ceil(tvAll), 0) + "/" + fmt(Math.ceil(tvAll) - dT, 0) + " °C כדי לכסות את כל החדרים. אפשר גם לצופף את הצנרת." : "ההזנה הנמוכה ביותר שעדיין מכסה את כל החדרים במרווחים האלה: " + fmt(Math.ceil(tvAll), 0) + " °C.",
+        fc.some(q => (q.rec || 10) !== q.sp) ? el("div", { class: "row", style: "margin-top:8px" }, el("button", { class: "btn", onclick: applyRecSpacing }, "החל את המרווח המומלץ בכל החדרים")) : null)); }
+  put(p, el("div", { class: "note", text: "זה חישוב מקורב. ההספק של כל חדר מתחלק בין המעגלים לפי אורך הצנרת שיש לכל אחד בחדר, כולל צנרת שרק עוברת בו. מפל הלחץ לפי נוסחת בלזיוס בצינור ישר, וטמפרטורת הרצפה לפי העקומה הבסיסית של התקן האירופי 1264. הספק הרצפה לפי הנוסחה של EN 1264-2 לצנרת בתוך מדה, עם צינור בעובי דופן 2 מ״מ, והוא תלוי בכיסוי ובעובי המדה שהוגדרו בשלב ״מערכת״. הספיקה שבטבלה היא מה שמכוונים במד הספיקה של כל מעגל." }), nextBtn("המשך לייצוא", 13));
 }
 function panelSummary(p) {
   put(p, el("h2", { text: "ייצוא" }), el("p", { class: "plain", text: "פרויקט: " + (S.name || "") + (S.designer ? " · מתכנן: " + S.designer : "") }));
@@ -948,7 +979,9 @@ async function readProject(e) {
   if (!geo) throw new Error("nogeo"); return { p, geo };
 }
 function applyProject(e, p, geo) {
-  resetProject(); S = Object.assign(fresh(), p); S.set = Object.assign({}, DEF_SET, p.set || {}); if (!(p.set && p.set.v >= 2)) { if (S.set.target === 80) S.set.target = 90; S.set.v = 2; } if (!(p.set && p.set.v >= 4)) { S.set.transit = 15; S.set.v = 4; }   // loops lie beside each other one spacing apart, starting from the Bypass if (!p.stv) { S.step = ({ 5: 7, 6: 8, 7: 9, 8: 10, 9: 13 })[S.step] || S.step; } S.stv = 2; for (const f of S.floors) for (const r of f.rooms) if (typeof r.type === "number") r.type = OLD_TYPES[r.type] || "אחר";
+  resetProject(); S = Object.assign(fresh(), p); S.set = Object.assign({}, DEF_SET, p.set || {}); if (!(p.set && p.set.v >= 2)) { if (S.set.target === 80) S.set.target = 90; S.set.v = 2; } if (!(p.set && p.set.v >= 4)) { S.set.transit = 15; S.set.v = 4; }   /* loops lie beside each other one spacing apart, starting from the Bypass */
+  if (!(p.set && p.set.v >= 5)) { if (S.set.target === 90) S.set.target = 80; S.set.v = 5; }   /* the designer's loop target is 80 m: a project that still carries the earlier default of 90 moves to it */
+  if (!p.stv) { S.step = ({ 5: 7, 6: 8, 7: 9, 8: 10, 9: 13 })[S.step] || S.step; } S.stv = 2; for (const f of S.floors) for (const r of f.rooms) if (typeof r.type === "number") r.type = OLD_TYPES[r.type] || "אחר";
   S.pid = e.id; S.name = e.name; if (S.designer && e.designer !== S.designer) e.designer = S.designer; IDX.cur = e.id; setGeo(geo); renderAll(); fitStep();
 }
 async function openProject(pid) {

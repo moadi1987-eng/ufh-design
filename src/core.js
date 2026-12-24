@@ -530,7 +530,7 @@ function mergePolys(a, b, res) {
 const OUTDOOR_TYPES = ["מרפסת", "חניה"];
 const HIDDEN_SCORE = { "מחסן": 1, "חדר שירות": 1, "מזווה": 0.9, "חדר ארונות": 0.8, "מעבר": 0.7, "כניסה": 0.6, "אחר": 0.5 };
 const WET_TYPES = ["חדר רחצה", "שירותים"];
-const DEF_SET = { target: 90, limit: 100, offset: 10, spacing: 15, wLen: 50, wHid: 25, wSrc: 25, anyRoom: false, maxPorts: 12, v: 4, pattern: "serp", transit: 15, lanes: "wall", crossWalls: false, edge: 10, bend: 8, pipe: 16, tf: 35, tr: 30, q: 60, tin: 21, tout: 5, rolls: "100, 200, 240" };
+const DEF_SET = { target: 80, limit: 100, offset: 10, spacing: 15, wLen: 50, wHid: 25, wSrc: 25, anyRoom: false, maxPorts: 12, v: 5, cover: 0.02, screed: 45, pattern: "serp", transit: 15, lanes: "wall", crossWalls: false, edge: 10, bend: 8, pipe: 16, tf: 35, tr: 30, q: 60, tin: 21, tout: 5, rolls: "100, 200, 240" };
 /* manifold body length in cm for a number of circuits (about 5 cm per circuit plus valves) */
 function manifoldLen(ports) { return Math.ceil((13 + 5.05 * Math.max(2, ports)) / 5) * 5; }
 /* the wall length the pipes need on the floor in front of the manifold: every loop leaves as two pipes 5 cm apart, so 10 cm a loop */
@@ -670,11 +670,15 @@ function evalCore(ctx, floor, set, roomLead, sampD, opt) {
     if (!best) return false; const A = gs[best.a], B = gs[best.b], first = A.lead <= B.lead ? A : B, second = first === A ? B : A; first.rooms = first.rooms.concat(second.rooms); first.field += second.field; first.link += second.link + best.link; first.lead = Math.max(first.lead, second.lead); first.minor = first.minor && second.minor; gs.splice(gs.indexOf(second), 1); return true; };
   const tidy = gs => { if (opt.merge !== false) while (mergeOnce(gs, set.target, (a, b) => a.minor && b.minor)) { } };
   let gs = mk(set.target); tidy(gs);
-  if (ports(gs) > budget) { gs = mk(set.limit); tidy(gs); if (opt.merge !== false) while (ports(gs) > budget && mergeOnce(gs, set.limit, () => true)) { } }
+  // More loops than ports: the loops are let grow past the target, five metres at a time and no further than the limit, until they fit
+  // the manifold. If they do not fit even at the limit, the fewest loops are kept; the shortage is reported and a second manifold solves it.
+  let stretched = 0;
+  if (ports(gs) > budget) { for (let t = set.target + 5; ; t += 5) { const lim = Math.min(t, set.limit), g2 = mk(lim); tidy(g2); if (opt.merge !== false) while (ports(g2) > budget && mergeOnce(g2, lim, () => true)) { } gs = g2; stretched = lim; if (ports(g2) <= budget || lim >= set.limit) break; } }
   for (const g of gs) { const len = glen(g), l2 = 2 * g.lead; loops.push({ kind: "room", room: g.rooms[0], rooms: g.rooms, name: g.rooms.map(i => floor.rooms[i].name).join(" + "), n: g.n, len, lead: g.lead, field: g.field, entry: g.L.entry, m: g.L.m, unreachable: !g.L.reach });
     if (len > set.limit) viol += g.n; else if (len > set.target) warn += g.n; transit += g.n * l2; }
+  const stretchedTo = stretched;
   const lens = loops.map(l => l.len), portsBy = []; let nPorts = 0; loops.forEach(l => { portsBy[l.m] = (portsBy[l.m] || 0) + l.n; nPorts += l.n; });
-  return { loops, viol, warn, ports: nPorts, portsBy, nByp, budget, over: Math.max(0, nPorts - budget), transit, max: lens.length ? Math.max.apply(null, lens) : 0, min: lens.length ? Math.min.apply(null, lens) : 0, total: loops.reduce((s, l) => s + l.n * l.len, 0) };
+  return { loops, viol, warn, ports: nPorts, portsBy, nByp, budget, stretchedTo, over: Math.max(0, nPorts - budget), transit, max: lens.length ? Math.max.apply(null, lens) : 0, min: lens.length ? Math.min.apply(null, lens) : 0, total: loops.reduce((s, l) => s + l.n * l.len, 0) };
 }
 /* per-source look-up tables from one distance field */
 function leadTable(ctx, floor, d, own, cells) {
@@ -697,7 +701,7 @@ function evalManifold(ctx, floor, set, cells, keepDist, adj) {
   if (keepDist) res.dist = f.d; return res;
 }
 /* rank manifold positions; when one manifold needs more circuits than allowed, also rank pairs */
-function rankManifolds(ctx, floor, set, cm, srcPt, forcePairs) {
+function rankManifolds(ctx, floor, set, cm, srcPt, forcePairs, nAlt) {
   if (!ctx.cands.length) return { singles: [], pairs: [], need: 0 };
   let srcCell = -1, srcOff = 0;
   if (srcPt) { const gx = (srcPt[0] - ctx.ox) / ctx.res, gy = (srcPt[1] - ctx.oy) / ctx.res; let bd = Infinity; for (let c = 0; c < ctx.N; c++) { if (!ctx.walk[c] || !ctx.roomAt[c]) continue; const dd = Math.abs((c % ctx.W) + 0.5 - gx) + Math.abs(((c / ctx.W) | 0) + 0.5 - gy); if (dd < bd) { bd = dd; srcCell = c; } } srcOff = isFinite(bd) ? bd : 0; }
@@ -714,7 +718,7 @@ function rankManifolds(ctx, floor, set, cm, srcPt, forcePairs) {
   const pack = v => ({ mans: v.mans.map((cd, k) => { const p = fit(cd, v.e.portsBy[k]); return { x: p[0], y: p[1], room: cd.room, hidden: cd.hidden, dir: cd.dir }; }), hidden: v.hidden, src: v.src, score: v.score, ports: v.e.ports, portsBy: v.e.portsBy.map(p => p || 0), max: v.e.max, transit: v.e.transit, viol: v.e.viol, warn: v.e.warn, over: v.over, tight: v.tight });
   const minD = 250 / cm, far = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) >= minD;
   const singles = tab.map(t => ({ mans: [t.cd], hidden: t.cd.hidden, src: t.src, e: evalCore(ctx, floor, set, i => Object.assign({}, t.rooms[i], { m: 0 }), (ri, i) => Object.assign({}, t.samp[ri][i], { m: 0 }), { manifolds: 1 }) }));
-  score(singles); const outS = []; for (const v of singles) { if (outS.every(o => far(o.mans[0], v.mans[0]))) outS.push(v); if (outS.length === 3) break; }
+  score(singles); const outS = []; for (const v of singles) { if (outS.every(o => far(o.mans[0], v.mans[0]))) outS.push(v); if (outS.length === (nAlt || 3)) break; }
   const need = singles.length ? Math.min.apply(null, singles.map(v => v.e.ports)) : 0; let outP = [];
   if (forcePairs) {
     let idx = tab.map((t, i) => i); if (idx.length > 70) { const st = Math.ceil(idx.length / 70); idx = idx.filter((v, i) => i % st === 0); }
@@ -1205,6 +1209,21 @@ function routeAll(ctx, floor, set, ev, mans, cm) {
       if (!done && comp.length * cellA2 >= 2) coldLeft.push({ room: homeRoom, m2: comp.length * cellA2 }); } }
   const rt = { coldLeft, byp, bypPath, tags, spir, man: manInfo, tp: TP * res, launch: 5 * res, through, leadOf }; rt.cross = findCrossings(ctx, ev, rt); rt.share = pipeShare(ctx, ev, rt, floor.rooms.length); rt.cold = coldFloor(ctx, ev, rt, floor.rooms.length); return rt;
 }
+/* EN 1264-2, pipes laid in the screed (type A): the floor's heat output in W per m2 for every kelvin between the mean water temperature
+   and the room: K = B * aB * aT^mT * aU^mU * aD^mD, with B = 6.7 for a pipe wall of 2 mm and 0.35 W/mK.
+   T spacing (m), R resistance of the floor finish (m2K/W), su screed above the pipe (m), D outer pipe diameter (m), lamE screed conductivity. */
+function floorKH(T, R, su, D, lamE) {
+  const Rs = [0, 0.05, 0.10, 0.15], Ts = [0.05, 0.075, 0.1, 0.15, 0.2, 0.225, 0.3, 0.375], aT = [1.23, 1.188, 1.156, 1.134];
+  const aU = [[1.069, 1.056, 1.043, 1.037], [1.066, 1.053, 1.041, 1.035], [1.063, 1.05, 1.039, 1.0335], [1.057, 1.046, 1.035, 1.0305], [1.051, 1.041, 1.0315, 1.0275], [1.048, 1.038, 1.0295, 1.026], [1.0395, 1.031, 1.024, 1.021], [1.03, 1.0221, 1.0181, 1.015]];
+  const aD = [[1.013, 1.013, 1.012, 1.011], [1.021, 1.019, 1.016, 1.014], [1.029, 1.025, 1.022, 1.018], [1.04, 1.034, 1.029, 1.024], [1.046, 1.04, 1.035, 1.03], [1.049, 1.043, 1.038, 1.033], [1.053, 1.049, 1.044, 1.039], [1.056, 1.051, 1.046, 1.042]];
+  T = Math.max(0.05, Math.min(0.375, T)); R = Math.max(0, Math.min(0.15, R)); su = Math.max(0.01, su); D = Math.max(0.008, Math.min(0.03, D)); lamE = lamE || 1.2;
+  const pos = (v, xs) => { let i = 0; while (i < xs.length - 2 && v > xs[i + 1]) i++; return [i, (v - xs[i]) / (xs[i + 1] - xs[i])]; }, [ri, rf] = pos(R, Rs), [ti, tf] = pos(T, Ts);
+  const tab = M => { const a = M[ti][ri] + (M[ti][ri + 1] - M[ti][ri]) * rf, b = M[ti + 1][ri] + (M[ti + 1][ri + 1] - M[ti + 1][ri]) * rf; return a + (b - a) * tf; };
+  const aB = (1 / 10.8 + 0.045 / 1.0) / (1 / 10.8 + 0.045 / lamE + R), aTv = aT[ri] + (aT[ri + 1] - aT[ri]) * rf;
+  return 6.7 * aB * Math.pow(aTv, 1 - T / 0.075) * Math.pow(tab(aU), 100 * (0.045 - su)) * Math.pow(tab(aD), 250 * (D - 0.02));
+}
+/* the logarithmic mean difference between the water and the room, for flow tv, return tr and room ti */
+function meanDiff(tv, tr, ti) { if (tv <= ti) return 0; if (tr <= ti + 0.1 || tv <= tr + 0.01) return Math.max(0, (tv + tr) / 2 - ti); return (tv - tr) / Math.log((tv - ti) / (tr - ti)); }
 /* every pipe of the layout as [loop key, line, weight]: "F<n>" for room loop n, "B<n>" for a Bypass loop; weight 2 where one line stands for a pair */
 function pipeLines(ctx, ev, rt) {
   const out = []; rt.spir.forEach((q, i) => q.segs.forEach(sg => { if (sg.pa && sg.pa.length > 1) { out.push(["F" + i, sg.pa, 1]); out.push(["F" + i, sg.pb, 1]); } else if (sg.lead && sg.lead.length > 1) out.push(["F" + i, sg.lead, 2]); if (sg.tail && sg.tail.length > 1) out.push(["F" + i, sg.tail, 2]); for (const pl of [sg.pat, sg.sup, sg.ret]) if (pl && pl.length > 1) out.push(["F" + i, pl, 1]); }));
@@ -1240,4 +1259,4 @@ function findCrossings(ctx, ev, rt) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { parseDXF, kbDecode, bboxOf, polyArea, pointInPoly, centroid, guessRole, clusterPlans, suggestUnit, detectRooms, suggestZones, UNITS, insunitsToCm, simplify, packGeo, unpackGeo, nearestEdge, splitPoly, blockedArea, detectZones, ROOM_TYPES, UNHEATED_TYPES, typeFromName, mergePolys, planContext, evalManifold, rankManifolds, distField, pathTo, DEF_SET, rasterFloor, manifoldLen, routeAll, suggestOpenings };
+if (typeof module !== "undefined") module.exports = { parseDXF, kbDecode, bboxOf, polyArea, pointInPoly, centroid, guessRole, clusterPlans, suggestUnit, detectRooms, suggestZones, UNITS, insunitsToCm, simplify, packGeo, unpackGeo, nearestEdge, splitPoly, blockedArea, detectZones, ROOM_TYPES, UNHEATED_TYPES, typeFromName, mergePolys, planContext, evalManifold, rankManifolds, distField, pathTo, DEF_SET, rasterFloor, manifoldLen, routeAll, suggestOpenings, floorKH, meanDiff };
